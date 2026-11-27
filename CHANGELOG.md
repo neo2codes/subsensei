@@ -2,6 +2,40 @@
 
 All notable changes to SubSensei are documented here.
 
+## [1.2.6] — 2026-11-27
+
+### Fixed
+
+- **Several floating "字幕" buttons on Javrate.** A Javrate movie page loads
+  nine iframes, and the player (`/player/v2`) shares the `javrate.com` domain,
+  so `@match *://*.javrate.com/*` makes the userscript run inside it as well.
+  Every frame built its own panel and floating button.
+  Two guards are needed, and the second one is the real root cause:
+  1. `initializeScript()` returns early for non-top windows
+     (`window.top !== window.self`) on Javrate, creating no UI at all.
+  2. **`spaSelfHeal()` needs the same guard.** It re-creates the button every
+     1.5 s whenever it cannot find one, so even after `initializeScript()` was
+     skipped the button came back. It now also returns early inside
+     `IS_JAVRATE_PLAYER` and any non-top frame.
+
+### Verified
+
+Tested with faithful per-frame injection (only frames a userscript manager
+would actually match) on nine pages — every page has `mainButtons: 1` and
+`frameBubbles: 0`:
+
+| page | main button | iframe buttons | badges |
+|---|---|---|---|
+| missav | 1 | 0 | 12 |
+| jable | 1 | 0 | 24 |
+| av01 | 1 | 0 | 41 |
+| fs1 | 1 | 0 | 24 |
+| 123av list | 1 | 0 | 12 |
+| 123av watch | 1 | 0 | 24 (12 grid + 12 sidebar) |
+| javrate /movie/new | 1 | 0 | 60 |
+| javrate category | 1 | 0 | 20 |
+| javrate detail | 1 | 0 | 26 |
+
 ## [1.2.5] — 2026-11-27
 
 ### Fixed (123AV)

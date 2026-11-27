@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.5
+// @version      1.2.6
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.5  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.6  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -79,6 +79,13 @@
     //   播放器 /player/v2 係同源 iframe，可以從主頁面直接操作 <video>，
     //   唔似 123av 咁要跨網域。
     const IS_JAVRATE = /(^|\.)javrate\.com$/i.test(HOST);
+    // v1.2.6: 任何 iframe 內（包括 /player/v2 同大量同源廣告 iframe）
+    //   一律唔建 UI。
+    //   ⚠️ 實測 javrate 片頁有 **8 個**同源 iframe，全部符合
+    //   `@match *://*.javrate.com/*`，所以每個 iframe 都會跑一次 script，
+    //   各自建一個「字幕」浮動波 → 用戶見到好多個波。
+    //   只有頂層 window（window.top === window.self）才建面板／浮動波。
+    const IS_JAVRATE_PLAYER = IS_JAVRATE && (window.top !== window.self);
 
     // v1.5.63: 版本號（優先讀 Tampermonkey 的 @version，fallback 硬編碼）
     //   顯示在面板頂部，方便用戶回報時講清楚用邊個版本。
@@ -86,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.5';
+                return GM_info.script.version || '1.2.6';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.5';
+                return GM.info.script.version || '1.2.6';
             }
         } catch (e) {}
-        return '1.2.5';
+        return '1.2.6';
     })();
 
     'use strict';
@@ -5783,6 +5790,14 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             return;
         }
 
+        // v1.2.6: Javrate 播放器 iframe 內唔建任何 UI。
+        //   主頁面會自己建面板＋波，字幕亦由主頁面直接操作 iframe 內的 <video>。
+        //   如果 iframe 內再建一個波，用戶就會見到兩個。
+        if (IS_JAVRATE_PLAYER) {
+            console.log('SubSensei: Javrate 播放器 frame（跳過 UI，避免重複浮動波）');
+            return;
+        }
+
         restoreAuth();               // Restore PocketBase auth from localStorage
         // v1.2.5: 123AV 主頁面唔應該建字幕元素。
         //   播放器喺跨網域 iframe 內，主頁面掛字幕只會掛到 .player（iframe 上面），
@@ -5874,6 +5889,16 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         if (!initStarted) return;
         // embed frame 只負責字幕，唔需要面板修復
         if (IS_123AV_EMBED) return;
+        // v1.2.6: Javrate 任何 iframe 內都唔應該建 UI。
+        //   ⚠️ 之前只在 initializeScript() 做 guard，但 spaSelfHeal 每 1.5 秒
+        //   檢查一次「按鈕唔見就重建」，於是 iframe 內被 guard 跳過的按鈕
+        //   又被呢度建返出嚟 → 用戶仍然見到多個浮動波。
+        if (IS_JAVRATE_PLAYER) return;
+        // 其他站的 iframe（非頂層）亦唔應該建 UI
+        if (window.top !== window.self) {
+            // 123av 除外：佢嘅 embed frame 要建字幕（已由上面 IS_123AV_EMBED 處理）
+            return;
+        }
 
         var body = document.body;
         if (!body) return;
