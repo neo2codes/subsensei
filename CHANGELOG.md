@@ -2,6 +2,40 @@
 
 All notable changes to SubSensei are documented here.
 
+## [1.2.2] — 2026-11-27
+
+### Added
+
+- **Javrate (javrate.com) support.**
+  - jvrate detail pages use a UUID (`/movie/detail/{uuid}.html`), so the code is
+    read from the page: the `番號` row first, then the `<h1>` prefix, then the
+    document title.
+  - List-page badges on `.mg-item.mg-card` cards, mounted on `.mg-picture`.
+  - The player is a **same-origin** iframe (`/player/v2`), so the main page can
+    reach the real `<video>` and the subtitle overlay directly. No extra
+    `@match` is needed:
+    - `findVideoElement()` / `findVideoContainer()` now also look inside
+      same-origin iframes on Javrate
+    - the subtitle element is created in the document that actually owns the
+      `<video>`, with inline styling (the main stylesheet does not apply
+      inside a frame)
+
+### Fixed
+
+- **Two floating buttons on 123AV.** Because v1.2.0 removed `@noframes` and
+  added the embed `@match`, the script ran in both the 123av page and the
+  player iframe, and each created its own panel and floating button. The
+  embed frame now only creates the subtitle element and binds the video; it no
+  longer builds any panel, button, badge or auth UI.
+- **Subtitles could stop updating when `timeupdate` does not fire** — for
+  example seeking a video that is still unbuffered (`readyState === 0`) or
+  changing `currentTime` programmatically while paused. A 250 ms poll now
+  redraws only when the playback time actually changed.
+
+### Changed
+
+- `@version` bumped to `1.2.2`.
+
 ## [1.2.1] — 2026-11-27
 
 ### Fixed

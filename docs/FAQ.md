@@ -315,6 +315,7 @@ SubSensei 贊助者額度係我哋嘅**回贈**，唔係商品交易。
 | fs1.app（Jable 鏡像）| ✅ |
 | AV01（av01.media / av01.tv）| ✅ |
 | 123AV（123av.com）| ✅ v1.2.0 新增 |
+| Javrate（javrate.com）| ✅ v1.2.2 新增 |
 | Supjav | 🔜 計劃中 |
 | JAVXXX | 🔜 計劃中 |
 
@@ -337,7 +338,20 @@ SubSensei 贊助者額度係我哋嘅**回贈**，唔係商品交易。
 | 位置 | SubSensei 做嘅嘢 |
 |---|---|
 | 123av.com 主頁面 | 控制面板、番號解析、列表頁字幕徽章 |
-| 播放器 iframe | 影片計時、字幕顯示、快捷鍵、畫面調節 |
+| 播放器 iframe | 只顯示字幕（v1.2.2 起唔再建面板／浮動波，避免出現兩個波）|
+
+### Q: Javrate 嘅字幕係點運作？（技術說明）
+
+**A:** Javrate 嘅播放器同樣係一個 `<iframe>`（`/player/v2`），但佢係**同源**
+（都係 `www.javrate.com`），所以主頁面可以直接操作:
+
+- 直接讀寫 iframe 內 `<video>` 嘅 `currentTime`
+- 直接將字幕元素 append 入 iframe 內嘅 `.plyr__video-wrapper`
+
+因此 Javrate **唔需要**額外嘅 `@match`，亦唔會出現 123AV 嗰種跨網域限制。
+
+另外 Javrate 嘅片頁網址係 UUID（`/movie/detail/{uuid}.html`），冇片號，
+所以片號要由頁面嘅「番號」欄位讀取。
 
 > **注意**：如果 123AV 日後更換播放器網域，需要更新 script 嘅 `@match`
 > （見 `dist/subsensei.user.js` 檔頭註解）。屆時請回報。

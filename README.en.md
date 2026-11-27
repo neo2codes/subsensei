@@ -227,7 +227,7 @@ See [Supporter Benefits](#supporter-benefits) below for details.
 
 ## Supported Platforms
 
-Currently supports **5 video platform families (15 domains)**:
+Currently supports **6 video platform families (17 domains)**:
 
 | Platform | Domains |
 |---|---|
@@ -236,6 +236,7 @@ Currently supports **5 video platform families (15 domains)**:
 | **fs1.app** (Jable mirror) | fs1.app · www.fs1.app |
 | **AV01** | av01.media · www.av01.media · av01.tv · www.av01.tv |
 | **123AV** (new in v1.2.0) | 123av.com · www.123av.com |
+| **Javrate** (new in v1.2.2) | javrate.com · www.javrate.com |
 
 Install the script, then open any video page on a supported platform to load subtitles automatically.
 

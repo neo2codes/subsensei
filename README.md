@@ -227,7 +227,7 @@ Tampermonkey 官方 FAQ 已標明：
 
 ## 支援平台
 
-目前支援 **5 個影片平台系列（共 15 個域名）**：
+目前支援 **6 個影片平台系列（共 17 個域名）**：
 
 | 平台 | 域名 |
 |---|---|
@@ -236,6 +236,7 @@ Tampermonkey 官方 FAQ 已標明：
 | **fs1.app**（Jable 鏡像）| fs1.app · www.fs1.app |
 | **AV01** | av01.media · www.av01.media · av01.tv · www.av01.tv |
 | **123AV**（v1.2.0 新增）| 123av.com · www.123av.com |
+| **Javrate**（v1.2.2 新增）| javrate.com · www.javrate.com |
 
 安裝腳本後，造訪任一支援的影片頁面即可自動載入字幕。
 
