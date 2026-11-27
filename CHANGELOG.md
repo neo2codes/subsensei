@@ -2,6 +2,60 @@
 
 All notable changes to SubSensei are documented here.
 
+## [1.2.7] — 2026-11-27
+
+### Fixed
+
+- **123AV showed "local subtitle loaded" but nothing appeared on the video.**
+  Javrate was fine because its player iframe is same-origin; 123AV is not.
+  The page (`123av.com`) and the player (`sadie-shop.site`) are **different
+  origins**, so `localStorage` is not shared and each frame runs its own
+  instance of the script:
+
+  | location | responsible for |
+  |---|---|
+  | 123av.com page | panel, badges, user actions (load SRT / fetch) |
+  | sadie-shop.site iframe | the real `<video>`, subtitle rendering |
+
+  The SRT loaded on the page therefore never reached the frame, and since
+  v1.2.5 removed the page-side subtitle element (it used to be mounted on top
+  of the iframe where it could not be seen), neither side had a subtitle to
+  draw.
+
+  Subtitle text is now carried across the origin boundary with `postMessage`:
+
+  - the page pushes the raw SRT into the player frame after a successful load,
+    on both paths (local file and online fetch) — `pushSubtitleToEmbed()`
+  - the frame registers a receiver (`setupEmbedSubtitleReceiver()`) that parses
+    the SRT itself and redraws immediately
+  - the message tag `__subsensei123av_subtitle` keeps it separate from the
+    shortcut-toast channel
+
+### Verified
+
+Tested by injecting into the real cross-origin frame (CDP attach to the
+`sadie-shop` OOPIF), seeking to t=2.5s:
+
+```
+embed subtitle el: 1
+embed buttons: 0
+RENDERED: {"t":2.5,"text":"123AV subtitle line one","display":"block",
+           "parent":"plyr__video-wrapper","fontSize":"26px"}
+```
+
+Eight-page regression — every page has `mainButtons: 1` and `frameBubbles: 0`:
+
+| page | page buttons | iframe buttons | badges |
+|---|---|---|---|
+| missav | 1 | 0 | 12 |
+| jable | 1 | 0 | 24 |
+| av01 | 1 | 0 | 41 |
+| fs1 | 1 | 0 | 24 |
+| 123av list | 1 | 0 | 12 |
+| 123av watch | 1 | 0 | 24 (12 sidebar) |
+| javrate /movie/new | 1 | 0 | 60 |
+| javrate category | 1 | 0 | 20 |
+
 ## [1.2.6] — 2026-11-27
 
 ### Fixed

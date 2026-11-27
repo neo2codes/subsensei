@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.6
+// @version      1.2.7
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.6  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.7  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.6';
+                return GM_info.script.version || '1.2.7';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.6';
+                return GM.info.script.version || '1.2.7';
             }
         } catch (e) {}
-        return '1.2.6';
+        return '1.2.7';
     })();
 
     'use strict';
@@ -3080,6 +3080,9 @@
             subtitles = await parseSRT(text);
             clearSubtitleTrack();
             if (subtitleList) closeSubtitleList(); // Close search results if open
+            // v1.2.7: 123av 主頁面同播放器 iframe 係不同網域，字幕要主動傳過去，
+            //   否則 iframe 內完全冇字幕（用戶見到「已載入」但畫面空白）。
+            if (IS_123AV) pushSubtitleToEmbed(text, preferredLanguage);
             showToast(t('status.loaded'));
         } catch (error) {
             console.error("Subtitle load error:", error);
@@ -4359,6 +4362,13 @@
     // 並用 postMessage 通知主頁面顯示 toast。
     // ============================================================
     const EMBED_KEY_MSG = '__subsensei_key_toast';
+    // v1.2.7: 主頁面 -> 播放器 iframe 傳字幕內容。
+    //   123av 主頁面（123av.com）同播放器（sadie-shop.site）係**不同網域**，
+    //   localStorage 唔共享，所以主頁面喺自己度載入的 SRT 傳唔到 iframe，
+    //   用戶見到「已載入」toast 但影片上冇字幕。
+    //   解法：主頁面用 postMessage 把 SRT 原文送進來，由 iframe 內這一份
+    //   script 自己 parse + 渲染。
+    const EMBED_SUB_MSG = '__subsensei123av_subtitle';
     function setupEmbedShortcuts() {
         document.addEventListener('keydown', function (e) {
             var tag = (e.target && e.target.tagName) || '';
@@ -4428,10 +4438,73 @@
     function setupEmbedKeyToasts() {
         const handler = (event) => {
             const d = event && event.data;
-            if (!d || typeof d !== 'object' || d.tag !== EMBED_KEY_MSG) return;
-            if (typeof d.text === 'string' && d.text) showToast(d.text, 800);
+            if (!d || typeof d !== 'object') return;
+            if (d.tag === EMBED_KEY_MSG) {
+                if (typeof d.text === 'string' && d.text) showToast(d.text, 800);
+            }
         };
         window.addEventListener('message', handler);
+    }
+
+    // ============================================================
+    // v1.2.7: 123AV 跨網域字幕傳遞
+    // ------------------------------------------------------------
+    // 主頁面（123av.com）同播放器 iframe（sadie-shop.site）係不同網域，
+    // localStorage 唔共享，兩邊各自獨立執行 script：
+    //   · 主頁面：面板、徽章、用戶操作（載入本地 SRT / 擷取字幕）
+    //   · iframe：真正的 <video>、字幕渲染
+    // 所以主頁面載入的 SRT 必須主動傳給 iframe，否則用戶會見到
+    // 「本地字幕加載成功」但影片上完全冇字幕。
+    // ============================================================
+
+    /** 主頁面側：把字幕原文送進播放器 iframe。 */
+    function pushSubtitleToEmbed(srtText, langLabel) {
+        if (!IS_123AV || !srtText) return false;
+        const frame = document.querySelector('iframe.player__frame')
+            || document.querySelector('.player iframe');
+        if (!frame || !frame.contentWindow) {
+            console.warn('SubSensei: 找不到播放器 iframe，字幕無法傳送');
+            return false;
+        }
+        try {
+            frame.contentWindow.postMessage({
+                tag: EMBED_SUB_MSG,
+                type: 'set',
+                srt: srtText,
+                lang: langLabel || ''
+            }, '*');
+            return true;
+        } catch (e) {
+            console.warn('SubSensei: 傳送字幕到 iframe 失敗', e);
+            return false;
+        }
+    }
+
+    /** iframe 側：接收主頁面傳來的字幕並渲染。 */
+    function setupEmbedSubtitleReceiver() {
+        window.addEventListener('message', (event) => {
+            const d = event && event.data;
+            if (!d || typeof d !== 'object' || d.tag !== EMBED_SUB_MSG) return;
+            if (d.type === 'clear') {
+                subtitles = [];
+                originalSubtitleText = '';
+                setSubtitleText('');
+                return;
+            }
+            if (d.type !== 'set' || typeof d.srt !== 'string' || !d.srt) return;
+            try {
+                originalSubtitleText = d.srt;
+                parseSRT(d.srt).then((cues) => {
+                    subtitles = Array.isArray(cues) ? cues : [];
+                    console.log('SubSensei: 已從主頁面接收字幕', subtitles.length, '條');
+                    // 立刻重繪一次（否則要等下一次 timeupdate）
+                    lastRenderedTime = -1;
+                    updateSubtitle();
+                }).catch((e) => console.warn('SubSensei: iframe 解析字幕失敗', e));
+            } catch (e) {
+                console.warn('SubSensei: iframe 接收字幕失敗', e);
+            }
+        });
     }
 
     /** Searches subtitles using Xunlei API. */
@@ -4593,6 +4666,8 @@
             originalSubtitleText = srtContent;
             subtitles = await parseSRT(srtContent);
             clearSubtitleTrack();
+            // v1.2.7: 同上 —— 把線上字幕傳入 123av 的播放器 iframe
+            if (IS_123AV) pushSubtitleToEmbed(srtContent, preferredLanguage);
             hideControlPanel();  // 收起 panel，變返浮動波
             showToast(t('online.loaded'));
         } catch (error) {
@@ -5786,6 +5861,7 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             setupSubtitleDisplay();   // 只建字幕 div 並掛入播放器
             initPlayer();             // 綁定 iframe 內的 <video>（計時用）
             setupEmbedShortcuts();    // v1.2.4: iframe 內自己處理快捷鍵
+            setupEmbedSubtitleReceiver(); // v1.2.7: 接收主頁面傳來的字幕
             console.log('SubSensei: 123AV embed frame 模式（只顯示字幕，不建面板）');
             return;
         }
