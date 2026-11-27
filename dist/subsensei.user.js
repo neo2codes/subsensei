@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.7
+// @version      1.2.8
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.7  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.8  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.7';
+                return GM_info.script.version || '1.2.8';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.7';
+                return GM.info.script.version || '1.2.8';
             }
         } catch (e) {}
-        return '1.2.7';
+        return '1.2.8';
     })();
 
     'use strict';
@@ -4089,6 +4089,12 @@
             clearSubtitleTrack();
             if (subtitleList) closeSubtitleList();
 
+            // v1.2.8: ⚠️ 呢條係「擷取字幕」最主要的路徑（PocketBase），
+            //   之前漏咗把字幕傳入 123av 的播放器 iframe，
+            //   導致用戶撳「擷取」後主頁面顯示成功、但影片上完全冇字幕。
+            //   123av 主頁面同播放器係不同網域，一定要用 postMessage 傳過去。
+            if (IS_123AV) pushSubtitleToEmbed(srtContent, preferredLanguage);
+
             todayFetchCount++;
             updateAuthStatusBar();
             hideControlPanel();  // 收起 panel，變返浮動波
@@ -4480,8 +4486,43 @@
         }
     }
 
+    // v1.2.8: 主頁面回應 iframe 的「索取字幕」請求。
+    //   如果用戶喺 iframe 載入之前就已經有字幕（或者 iframe 重載了），
+    //   iframe 會定時 send 'request'，主頁面收到就把手上已有的
+    //   originalSubtitleText 重發一次。
+    function setupEmbedSubtitleResponder() {
+        window.addEventListener('message', (event) => {
+            const d = event && event.data;
+            if (!d || typeof d !== 'object' || d.tag !== EMBED_SUB_MSG) return;
+            if (d.type !== 'request') return;
+            if (originalSubtitleText) {
+                pushSubtitleToEmbed(originalSubtitleText, preferredLanguage);
+            }
+        });
+    }
+
     /** iframe 側：接收主頁面傳來的字幕並渲染。 */
     function setupEmbedSubtitleReceiver() {
+        // v1.2.8: 主動向主頁面「索取」字幕。
+        //   如果用戶在 iframe 內那一次載入之前就已經載入過字幕（例如先在面板撳了
+        //   「擷取」），iframe 重載後就收不到。備份機制：
+        //     · 注入時先 request 一次
+        //     · 之後每 1.5 秒 request 一次，直到收到為止（最多 20 次）
+        let received = false;
+        let asks = 0;
+        const ask = () => {
+            if (received || asks >= 20) return;
+            asks += 1;
+            try {
+                window.parent.postMessage({ tag: EMBED_SUB_MSG, type: 'request' }, '*');
+            } catch (e) {}
+        };
+        setTimeout(ask, 500);
+        const askTimer = setInterval(() => {
+            ask();
+            if (received || asks >= 20) clearInterval(askTimer);
+        }, 1500);
+
         window.addEventListener('message', (event) => {
             const d = event && event.data;
             if (!d || typeof d !== 'object' || d.tag !== EMBED_SUB_MSG) return;
@@ -4492,13 +4533,16 @@
                 return;
             }
             if (d.type !== 'set' || typeof d.srt !== 'string' || !d.srt) return;
+            received = true;
             try {
                 originalSubtitleText = d.srt;
+                ensureSubtitleElement();
                 parseSRT(d.srt).then((cues) => {
                     subtitles = Array.isArray(cues) ? cues : [];
                     console.log('SubSensei: 已從主頁面接收字幕', subtitles.length, '條');
                     // 立刻重繪一次（否則要等下一次 timeupdate）
                     lastRenderedTime = -1;
+                    startSubtitleMountRetry();
                     updateSubtitle();
                 }).catch((e) => console.warn('SubSensei: iframe 解析字幕失敗', e));
             } catch (e) {
@@ -5888,7 +5932,10 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         setupPlayerBridge();       // Bridge actual page player state into Userscripts context
         setupShortcuts();          // Setup keyboard listeners
         // v1.2.4: 123AV 快捷鍵喺 iframe 內處理，經 postMessage 通知主頁面顯示提示
-        if (IS_123AV) setupEmbedKeyToasts();
+        if (IS_123AV) {
+            setupEmbedKeyToasts();
+            setupEmbedSubtitleResponder();   // v1.2.8: 回應 iframe 的字幕索取請求
+        }
         initPlayer();              // Connect to the video element
         initListPageBadges();      // List page subtitle badges
         console.log("Missav Script: Initialization complete.");

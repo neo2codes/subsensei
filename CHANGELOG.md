@@ -2,6 +2,41 @@
 
 All notable changes to SubSensei are documented here.
 
+## [1.2.8] — 2026-11-27
+
+### Fixed
+
+- **123AV subtitle still missing after "fetch subtitle" (the most common path).**
+  v1.2.7 added cross-origin delivery, but only wired it into two of the three
+  load paths. The main one — `tryFetchFromPocketBase()`, which runs when the
+  user presses **fetch subtitle** — was missed, so the page reported success
+  while the player iframe never received anything.
+  All four paths now deliver:
+
+  | path | function |
+  |---|---|
+  | local file picker | `handleLocalSubtitleFile` |
+  | **PocketBase fetch (main path)** | `tryFetchFromPocketBase` |
+  | Xunlei fallback | `loadRemoteSubtitle` |
+  | iframe asking for a resend | `setupEmbedSubtitleResponder` |
+
+- **Added a request/response handshake** so a frame that loads *after* the
+  subtitle was chosen still gets it: the frame asks the page for the current
+  subtitle (`request`) up to 20 times, and the page replies with whatever it
+  holds. This also covers the case where the user changes episode and the
+  player iframe reloads.
+
+### Verified
+
+In a real Tampermonkey + SubSensei install (ego lite), with the frame injected
+before the page to exercise the handshake:
+
+```
+[log] SubSensei: 123AV embed frame 模式（只顯示字幕，不建面板）
+[log] SubSensei: 已從主頁面接收字幕 2 條
+RENDERED: {"t":2.5,"text":"SNOS-461 handshake test","display":"block"}
+```
+
 ## [1.2.7] — 2026-11-27
 
 ### Fixed
