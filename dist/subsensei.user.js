@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.0
+// @version      1.2.1
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -46,7 +46,7 @@
 
 // ==/UserScript==
 
-/* v1.2.0  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.1  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -77,13 +77,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.0';
+                return GM_info.script.version || '1.2.1';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.0';
+                return GM.info.script.version || '1.2.1';
             }
         } catch (e) {}
-        return '1.2.0';
+        return '1.2.1';
     })();
 
     'use strict';
@@ -621,7 +621,10 @@
     // 但因為 panel 浮喺 missav 黑底上面，用淺粉會超刺眼，所以壓暗成「深櫻紅黑」。
     // 字型直接搬 9pick 嘅香港優先 stack —— 台灣用戶會自然 fallback 到
     // PingFang TC / Noto Sans TC / 微軟正黑體，唔會出豆腐格。
-    addStyle(`
+    //
+    // v1.2.1: 樣式表內容存落變數 —— SPA 換頁時 <body> 被整個替換，
+    //   連 <style> 都會消失，需要保留原始 CSS 以便重新注入。
+    var MAIN_STYLE_SOURCE = `
         /* v1.5.39: 顏色同字型直接沿用 missav.ai 本身
            （取自 dm278/chinese-subtitle 的分頁器：bg-primary = #FE628E，
              text-nord6 = #ECEFF4，字型 Inter）
@@ -1424,7 +1427,20 @@
             font-weight: 600 !important;
             line-height: 1.4 !important;
         }
-    `);
+    `;
+
+    /** 取得主樣式表內容（SPA 重建時用）。 */
+    function getMainStyleSource() {
+        return MAIN_STYLE_SOURCE;
+    }
+
+    /** 注入主樣式表並加上 id，方便日後偵測是否被移除。 */
+    function applyMainStyle() {
+        if (document.getElementById('subsensei-main-style')) return;
+        var s = addStyle(MAIN_STYLE_SOURCE);
+        try { s.id = 'subsensei-main-style'; } catch (e) {}
+    }
+    applyMainStyle();
 
     // --- Global Variables ---
     let accelerationRate = parseFloat(localStorage.getItem('missavAccelerationRate')) || 3;
@@ -5067,35 +5083,74 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
     //   冇數字 = 分類頁／女優頁，一律回空字串，唔會產生假片號。
     var AV123_SLUG_NOISE = /-(?:uncensored|decensored|censored|reduced|mosaic|leaked|leak|lada|hd|fhd|4k|sd|sub|subbed|chinese-subtitle|english-subtitle)$/i;
 
+    // 無碼／素人廠牌的「正式片號」格式。呢啲廠牌嘅片號本身含多段數字，
+    // 唔可以用通用正則硬拆（會截斷成 1pondo-111426 之類）。
+    // 每個 pattern 都係喺「已剝走版本後綴」之後比對。
+    var AV123_BRAND_PATTERNS = [
+        /^\d+pondo[-_][a-z0-9]+_(\d+)$/i,                    // 1pondo-111426_001
+        /^caribbeancom(?:pr)?[-_]\d+[-_]\d+$/i,              // caribbeancom-111426-001 / caribbeancompr-…
+        /^pacopacomama[-_]\d+[-_]\d+$/i,                     // pacopacomama-111426_100
+        /^10musume[-_]\d+[-_]\d+$/i,                         // 10musume-111426_01
+        /^muramura[-_]\d+[-_]\d+$/i,                         // muramura-111426_001
+        /^mesubuta[-_]\d+[-_]\d+$/i,                         // mesubuta-1234567_01
+        /^heydouga[-_]\d+[-_]\d+$/i,                         // heydouga-4030-1234
+        /^tokyo[-_]?hot[-_][a-z]?\d+$/i,                     // tokyo-hot-n1234
+        /^heyzo[-_]\d+$/i,                                   // heyzo-1234
+        /^gachinco[-_]\d+$/i,                                // gachinco-1234
+        /^xxx[-_]?av[-_]\d+$/i                               // xxx-av-12345
+    ];
+
     function parse123avSlug(slug) {
         if (!slug) return '';
         var s = String(slug).toLowerCase();
         if (!/[0-9]/.test(s)) return '';
 
+        // 先剝走版本後綴（-uncensored-leaked / -lada …），後面全部用乾淨的字串。
+        var base = s;
+        for (var guard = 0; guard < 4; guard++) {
+            var next = base.replace(AV123_SLUG_NOISE, '');
+            if (next === base || !next) break;
+            base = next;
+        }
+
+        // 0) 無碼／素人廠牌 —— 必須最先，且必須「完整匹配」。
+        //    完整匹配 = 落刪走尾隨版本號（_1 / -1）亦唔會誤削有效數字
+        //    （gachinco-1234 唔會變成 gachinco-1）。
+        for (var bi = 0; bi < AV123_BRAND_PATTERNS.length; bi++) {
+            if (AV123_BRAND_PATTERNS[bi].test(base)) {
+                return base;
+            }
+        }
+        // 廠牌 + 尾隨版本號（例 caribbeancom-111426-001-1 → 剝走最後一段）
+        for (var bj = 0; bj < AV123_BRAND_PATTERNS.length; bj++) {
+            var noVer = base.replace(/[-_]\d{1,2}$/, '');
+            if (noVer !== base && AV123_BRAND_PATTERNS[bj].test(noVer)) {
+                return noVer;
+            }
+        }
+
         // 1) FC2
-        var fc2 = s.match(/^fc2[-_]?(?:ppv)?[-_]?(\d{5,})/i);
+        var fc2 = base.match(/^fc2[-_]?(?:ppv)?[-_]?(\d{5,})$/i);
         if (fc2) return 'FC2-PPV-' + fc2[1];
 
         // 2) H_ 混合格式
-        var hM = s.match(/^(h_\d+[a-z0-9]*)/i);
+        var hM = base.match(/^(h_\d+[a-z0-9]*)$/i);
         if (hM) return hM[1].toUpperCase();
 
-        // 3) 數字開頭
-        var numM = s.match(/^(\d{2,}[a-z]{0,6}\d{3,})(?:[-_].*)?$/i);
+        // 3) 數字開頭（55t2800600）
+        var numM = base.match(/^(\d{2,}[a-z]{0,6}\d{3,})(?:[-_].*)?$/i);
         if (numM) return numM[1].toUpperCase();
 
-        // 4) 標準格式 —— 先剝走版本後綴
-        var stripped = s;
-        for (var guard = 0; guard < 4; guard++) {
-            var next = stripped.replace(AV123_SLUG_NOISE, '');
-            if (next === stripped || !next) break;
-            stripped = next;
-        }
-        var std = stripped.match(/^([a-z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)$/i);
-        if (std) return (std[1] + '-' + std[2].replace(/_/g, '-')).toUpperCase();
+        // 4) 標準格式（idpc-039 / start-677 / parathd-4322）
+        var std = base.match(/^([a-z]{2,10})[-_]?(\d{2,8})$/i);
+        if (std) return (std[1] + '-' + std[2]).toUpperCase();
 
-        // 5) 寬鬆版
-        var loose = s.match(/^([a-z]{2,10})[-_]?(\d{2,8})/i);
+        // 5) 標準格式 + 尾隨版本號（GOKU-044-2 / DV-1292-3）
+        var stdVer = base.match(/^([a-z]{2,10})[-_]?(\d{2,8})[-_]\d{1,2}$/i);
+        if (stdVer) return (stdVer[1] + '-' + stdVer[2]).toUpperCase();
+
+        // 6) 寬鬆版（前後有其他雜字，例如 ABC-123-xyz）
+        var loose = base.match(/^([a-z]{2,10})[-_]?(\d{2,8})/i);
         if (loose) return (loose[1] + '-' + loose[2]).toUpperCase();
 
         return '';
@@ -5381,12 +5436,94 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
     startInitObserver();
 
+    // ============================================================
+    // v1.2.1: SPA 換頁自我修復
+    // ------------------------------------------------------------
+    // 123av 係 SPA：撳分頁只會 pushState，然後把 <html> 內的 <body> 整個
+    // 換掉（實測 bodyReplaced=true、buttonNow=false、badges=0、ourStyles=0）。
+    // 後果：浮動波、控制面板、<style>、全部字幕徽章會一次過消失，
+    // 而且 script 唔會重新初始化 —— 就係「有時個波唔見、有時冇 badge」。
+    //
+    // 修法：定期檢查三件事，任何一樣唔對就重建：
+    //   · <body> 是否被換走（記錄 body 參考）
+    //   · 浮動波／面板是否仍在 DOM
+    //   · 我們嘅 <style> 是否仍在
+    // 同時重新掃描列表頁徽章（新頁面的卡片全部未處理過）。
+    // ============================================================
+    var lastBodyRef = null;
+    var lastUrlForSpa = location.href;
+
+    function spaSelfHeal() {
+        if (!initStarted) return;
+        // embed frame 只負責字幕，唔需要面板修復
+        if (IS_123AV_EMBED) return;
+
+        var body = document.body;
+        if (!body) return;
+
+        var bodyChanged = (lastBodyRef && lastBodyRef !== body);
+        lastBodyRef = body;
+
+        var buttonGone = !showControlsButton || !showControlsButton.isConnected;
+        var panelGone = !controlPanel || !controlPanel.isConnected;
+        var styleGone = !document.getElementById('subsensei-main-style');
+
+        if (bodyChanged || buttonGone || panelGone) {
+            console.debug('[SubSensei] SPA 換頁偵測到，重建 UI',
+                { bodyChanged: bodyChanged, buttonGone: buttonGone, panelGone: panelGone });
+            // 舊元素已隨舊 body 移除，清空參考讓建立函式重新建立
+            if (buttonGone) showControlsButton = null;
+            if (panelGone) controlPanel = null;
+            try { createControlPanel(); } catch (e) { console.warn('rebuild panel failed', e); }
+            try { createShowControlsButton(); } catch (e) { console.warn('rebuild button failed', e); }
+            try { hideControlPanel(); } catch (e) {}
+            try { setupSubtitleDisplay(); } catch (e) {}
+            try { applyFloatingButtonPosition(); } catch (e) {}
+        }
+
+        // <style> 被移除（body 被整個換掉時連帶消失）→ 重新注入主樣式表
+        if (styleGone) {
+            applyMainStyle();
+        }
+
+        // 網址變咗（換頁）→ 重新掃描徽章
+        if (lastUrlForSpa !== location.href) {
+            lastUrlForSpa = location.href;
+            try {
+                // 新頁面的卡片全部未處理，清除標記後重新掃描
+                document.querySelectorAll('.ms-badge-processed').forEach(function (card) {
+                    card.classList.remove('ms-badge-processed');
+                });
+                document.querySelectorAll('.ms-subtitle-badge').forEach(function (b) { b.remove(); });
+                document.querySelectorAll(VIDEO_CARD_SELECTOR).forEach(function (card) {
+                    card.classList.add('ms-badge-processed');
+                    processListCard(card);
+                });
+            } catch (e) { console.warn('badge rescan failed', e); }
+        } else {
+            // 同一個網址但出現新卡片（無限滾動／延遲渲染）→ 補掃
+            try {
+                var pending = document.querySelectorAll(VIDEO_CARD_SELECTOR + ':not(.ms-badge-processed)');
+                if (pending.length) {
+                    pending.forEach(function (card) {
+                        card.classList.add('ms-badge-processed');
+                        processListCard(card);
+                    });
+                }
+            } catch (e) {}
+        }
+    }
+
+    // 每 1.5 秒檢查一次；成本極低（幾個 querySelector）
+    setInterval(spaSelfHeal, 1500);
+
     setTimeout(() => {
         if (!initStarted) {
              console.log("Missav Script: Fallback timer triggered, attempting initialization.");
              initStarted = true; // Prevent double initialization
              try { observer.disconnect(); } catch (e) {}
              initializeScript();
+             lastBodyRef = document.body;
          }
      }, 4000); // Increased fallback timer slightly
 

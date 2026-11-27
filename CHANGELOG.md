@@ -2,6 +2,35 @@
 
 All notable changes to SubSensei are documented here.
 
+## [1.2.1] — 2026-11-27
+
+### Fixed
+
+- **123AV list pages lost badges and the floating button after paginating.**
+  123av is a SPA: clicking a pagination link calls `pushState` and then replaces
+  the whole `<body>`. Everything SubSensei attaches to `document.body` — the
+  floating button, the control panel, the injected `<style>` and every subtitle
+  badge — silently disappeared, and nothing re-initialised because
+  initialisation had already run. A self-healing watcher now runs every
+  1.5 s and rebuilds the UI, re-injects the stylesheet, and rescans the list
+  when `<body>` changes, the URL changes, or newly rendered cards appear
+  (infinite scroll). Everything is guarded so the embed frame is unaffected.
+- **Uncensored/amateur labels produced no badge.** The slug parser truncated
+  multi-segment label codes, so cards such as `1pondo-111426_001`,
+  `caribbeancom-111426-001`, `pacopacomama-111426_100`, `10musume-111426_01`,
+  `muramura-…`, `mesubuta-…`, `heydouga-…`, `tokyo-hot-n1234`, `heyzo-…`,
+  `gachinco-…` and `xxx-av-…` returned an empty ID and were skipped. The parser
+  now strips version suffixes first, matches a table of known label formats
+  against the *complete* slug, and only then falls back to the generic rules.
+  A trailing version segment (`caribbeancom-111426-001-1`) is stripped without
+  eating valid digits (`gachinco-1234` stays `gachinco-1234`).
+
+### Changed
+
+- The main stylesheet text is kept in `MAIN_STYLE_SOURCE` and injected with
+  `id="subsensei-main-style"` so it can be detected and restored.
+- `@version` bumped to `1.2.1`.
+
 ## [1.2.0] — 2026-11-27
 
 ### Added
