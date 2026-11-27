@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.8
+// @version      1.2.9
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.8  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.9  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.8';
+                return GM_info.script.version || '1.2.9';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.8';
+                return GM.info.script.version || '1.2.9';
             }
         } catch (e) {}
-        return '1.2.8';
+        return '1.2.9';
     })();
 
     'use strict';
@@ -4301,51 +4301,28 @@
 
     /** Sets up global keyboard shortcuts. */
     function setupShortcuts() {
-        // ... (setupShortcuts function remains the same)
+        // v1.2.9: 主頁面的 keydown 統一交給 handleShortcutKey()。
+        //   它會自動找 <video>（包括同源 iframe 內的），所以 Javrate
+        //   （播放器同源）在主頁面按鍵也能運作。
          document.addEventListener('keydown', (e) => {
             if (e.target.closest && e.target.closest('.custom-control-panel input')) {
                  return; // Ignore if typing in panel inputs
              }
-            // v1.2.4: 123AV 主頁面冇 <video>（播放器喺跨網域 iframe 內），
-            //   主頁面按鍵根本冇 videoElement 可用，所以快捷鍵全部失效。
-            //   iframe 本身有 focus 時，按鍵事件係打入 iframe 嘅 document，
-            //   主頁面收唔到；所以 embed frame 內亦要自己監聽一次
-            //   （見 embedMode 分支，由 embed frame 自己處理）。
-            //   主頁面這邊如果冇 videoElement，就只處理「畫面調節」的顯示提示
-            //   （可調範圍有限，因為改唔到 iframe 內的 <video> style）。
-            if (!videoElement || typeof videoElement.currentTime !== 'number') return;
+            const tag = (e.target && e.target.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
 
-            const key = e.key.toLowerCase();
+            // 先試主頁面自己的 video（若存在）
+            if (handleShortcutKey(e.key, document)) return;
 
-            try {
-                 if (key === shortcutKeys.accelerate && !isAccelerating) {
-                    videoElement.playbackRate = accelerationRate;
-                    isAccelerating = true;
-                } else if (key === shortcutKeys.forward) {
-                    videoElement.currentTime += skipTime;
-                } else if (key === shortcutKeys.backward) {
-                    videoElement.currentTime = Math.max(0, videoElement.currentTime - skipTime);
+            // v1.2.9: 再試同源 iframe 內的 video（Javrate 播放器）
+            if (IS_JAVRATE) {
+                const frames = Array.from(document.querySelectorAll('iframe'));
+                for (const f of frames) {
+                    let d = null;
+                    try { d = f.contentDocument; } catch (err) { continue; }
+                    if (d && handleShortcutKey(e.key, d)) return;
                 }
-                // VLC-style picture adjustments: w/e = brightness, r/t = contrast, y/u = saturation
-                else if (key === 'w' || key === 'e') {
-                    videoBrightness = clamp((videoBrightness + (key === 'e' ? 0.1 : -0.1)).toFixed(2), 0.5, 1.5);
-                    applyVideoPictureFilter(); persistVideoPictureFilter();
-                    if (controlPanel && controlPanel.syncPictureSliders) controlPanel.syncPictureSliders();
-                    showToast(t('label.brightness') + ' ' + videoBrightness.toFixed(2), 800);
-                } else if (key === 'r' || key === 't') {
-                    videoContrast = clamp((videoContrast + (key === 't' ? 0.1 : -0.1)).toFixed(2), 0.5, 1.5);
-                    applyVideoPictureFilter(); persistVideoPictureFilter();
-                    if (controlPanel && controlPanel.syncPictureSliders) controlPanel.syncPictureSliders();
-                    showToast(t('label.contrast') + ' ' + videoContrast.toFixed(2), 800);
-                } else if (key === 'y' || key === 'u') {
-                    videoSaturation = clamp((videoSaturation + (key === 'u' ? 0.1 : -0.1)).toFixed(2), 0, 2.0);
-                    applyVideoPictureFilter(); persistVideoPictureFilter();
-                    if (controlPanel && controlPanel.syncPictureSliders) controlPanel.syncPictureSliders();
-                    showToast(t('label.saturation') + ' ' + videoSaturation.toFixed(2), 800);
-                }
-            } catch (err) {
-                console.error("Shortcut error:", err);
-             }
+            }
         });
 
         document.addEventListener('keyup', (e) => {
@@ -4549,6 +4526,100 @@
                 console.warn('SubSensei: iframe 接收字幕失敗', e);
             }
         });
+    }
+
+    /** v1.2.9: 為同源 iframe（Javrate 播放器）掛上快捷鍵監聽。
+     *  焦點在播放器內時，按鍵事件只會送到 iframe 的 document，
+     *  主頁面的 listener 收不到。同源可以直接 addEventListener。 */
+    function setupSameOriginFrameShortcuts() {
+        if (!IS_JAVRATE) return;
+        const attach = () => {
+            document.querySelectorAll('iframe').forEach((f) => {
+                let doc = null;
+                try { doc = f.contentDocument; } catch (e) { return; }
+                if (!doc || doc.__subsenseiKeysBound) return;
+                doc.__subsenseiKeysBound = true;
+                doc.addEventListener('keydown', (e) => {
+                    const tag = (e.target && e.target.tagName) || '';
+                    if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+                    handleShortcutKey(e.key, doc);
+                });
+                doc.addEventListener('keyup', (e) => {
+                    if (String(e.key || '').toLowerCase() === shortcutKeys.accelerate) {
+                        isAccelerating = false;
+                    }
+                });
+            });
+        };
+        attach();
+        // iframe 可能遲少少才載入
+        setInterval(attach, 2000);
+    }
+
+    /** v1.2.9: 統一的快捷鍵處理（主頁面與同源 iframe 共用）。
+     *  videoEl 由呼叫方決定（iframe 內就傳 iframe 的 video）。 */
+    function handleShortcutKey(rawKey, doc) {
+        const key = String(rawKey || '').toLowerCase();
+        const targetDoc = doc || document;
+        const v = targetDoc.querySelector('video');
+        if (!v || typeof v.currentTime !== 'number') return false;
+        try {
+            if (key === shortcutKeys.accelerate) {
+                if (!isAccelerating) {
+                    v.playbackRate = accelerationRate;
+                    isAccelerating = true;
+                }
+                return true;
+            }
+            if (key === shortcutKeys.forward) {
+                v.currentTime = Math.min(v.duration || Infinity, v.currentTime + skipTime);
+                return true;
+            }
+            if (key === shortcutKeys.backward) {
+                v.currentTime = Math.max(0, v.currentTime - skipTime);
+                return true;
+            }
+            if (key === 'w' || key === 'e') {
+                videoBrightness = clamp((videoBrightness + (key === 'e' ? 0.1 : -0.1)).toFixed(2), 0.5, 1.5);
+                applyPictureFilterToVideo(v);
+                persistVideoPictureFilter();
+                if (controlPanel && controlPanel.syncPictureSliders) controlPanel.syncPictureSliders();
+                if (targetDoc === document) showToast(t('label.brightness') + ' ' + videoBrightness.toFixed(2), 800);
+                return true;
+            }
+            if (key === 'r' || key === 't') {
+                videoContrast = clamp((videoContrast + (key === 't' ? 0.1 : -0.1)).toFixed(2), 0.5, 1.5);
+                applyPictureFilterToVideo(v);
+                persistVideoPictureFilter();
+                if (controlPanel && controlPanel.syncPictureSliders) controlPanel.syncPictureSliders();
+                if (targetDoc === document) showToast(t('label.contrast') + ' ' + videoContrast.toFixed(2), 800);
+                return true;
+            }
+            if (key === 'y' || key === 'u') {
+                videoSaturation = clamp((videoSaturation + (key === 'u' ? 0.1 : -0.1)).toFixed(2), 0, 2.0);
+                applyPictureFilterToVideo(v);
+                persistVideoPictureFilter();
+                if (controlPanel && controlPanel.syncPictureSliders) controlPanel.syncPictureSliders();
+                if (targetDoc === document) showToast(t('label.saturation') + ' ' + videoSaturation.toFixed(2), 800);
+                return true;
+            }
+        } catch (err) {
+            console.error('Shortcut error:', err);
+        }
+        return false;
+    }
+
+    /** v1.2.9: 把畫面調節套用到指定 <video>（可跨同源 iframe）。 */
+    function applyPictureFilterToVideo(v) {
+        if (!v) return;
+        const b = clamp(Number.isFinite(videoBrightness) ? videoBrightness : 1.0, 0.5, 1.5);
+        const c = clamp(Number.isFinite(videoContrast) ? videoContrast : 1.0, 0.5, 1.5);
+        const s = clamp(Number.isFinite(videoSaturation) ? videoSaturation : 1.0, 0, 2.0);
+        if (Math.abs(b - 1) < 0.001 && Math.abs(c - 1) < 0.001 && Math.abs(s - 1) < 0.001) {
+            v.style.filter = '';
+        } else {
+            v.style.filter = `brightness(${b}) contrast(${c}) saturate(${s})`;
+        }
     }
 
     /** Searches subtitles using Xunlei API. */
@@ -5034,8 +5105,13 @@ const VIDEO_CARD_SELECTOR_123AV = '.grid > .card, aside.watch-side .vside';
 // v1.2.3: ⚠️ Javrate 有兩套卡片 class！分類頁（例如 /{code}/menu/censored）
 //   用嘅係 **.mgn-item**（多咗個 n），容器係 .mgn-grid、封面係 .mgn-picture。
 //   之前只認 .mg-item.mg-card，所以分類頁完全冇 badge。
-//   兩個都支援。
-const VIDEO_CARD_SELECTOR_JAVRATE = '.mg-item.mg-card, .mgn-item';
+// v1.2.9: ⚠️ 片頁右欄「推薦影片」係**第三套**：
+//   <section class="right-side-movies">
+//     <a class="right-movie-card best-movie-link"
+//        data-movie-code="CAWB-073"
+//        style="--bg-image: url(...)">    ← 封面係背景圖，冇 <img>
+//   卡片本身就是 <a>，所以 link 解析要 fallback 到自己。
+const VIDEO_CARD_SELECTOR_JAVRATE = '.mg-item.mg-card, .mgn-item, .right-side-movies .right-movie-card';
 const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                            : IS_AV01 ? VIDEO_CARD_SELECTOR_AV01
                            : IS_123AV ? VIDEO_CARD_SELECTOR_123AV
@@ -5161,7 +5237,12 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             }
         } else if (IS_JAVRATE) {
             // v1.2.2: Javrate：揀 detail 頁連結（卡片內有兩個，同一個目標）
-            link = card.querySelector('a[href*="/movie/detail/"]');
+            // v1.2.9: 右欄 .right-movie-card 本身就係 <a>，querySelector 搵唔到自己
+            if (card.matches && card.matches('a[href*="/movie/detail/"]')) {
+                link = card;
+            } else {
+                link = card.querySelector('a[href*="/movie/detail/"]');
+            }
         }
         if (!link) link = card.querySelector('a');
         if (!link) return;
@@ -5183,6 +5264,13 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             //   兩套 class：.mg-picture（/movie/new）同 .mgn-picture（分類頁）。
             container = card.querySelector('.mg-picture') || card.querySelector('.mgn-picture');
             if (!container) container = card.querySelector('.mg-box, .mgn-box') || card;
+            if (getComputedStyle(container).position === 'static') {
+                container.style.position = 'relative';
+            }
+        } else if (IS_JAVRATE && card.matches('.right-movie-card')) {
+            // v1.2.9: Javrate 片頁右欄「推薦影片」—— 卡片本身就是 <a>，
+            //   封面是 CSS background-image，所以 badge 直接疊在 <a> 上。
+            container = card;
             if (getComputedStyle(container).position === 'static') {
                 container.style.position = 'relative';
             }
@@ -5931,6 +6019,7 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         window.addEventListener('resize', handleViewportChange);
         setupPlayerBridge();       // Bridge actual page player state into Userscripts context
         setupShortcuts();          // Setup keyboard listeners
+        setupSameOriginFrameShortcuts();  // v1.2.9: 同源 iframe 內也要有快捷鍵
         // v1.2.4: 123AV 快捷鍵喺 iframe 內處理，經 postMessage 通知主頁面顯示提示
         if (IS_123AV) {
             setupEmbedKeyToasts();

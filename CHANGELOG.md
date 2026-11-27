@@ -282,3 +282,29 @@ Coverage after the fix (previously 58/60 on `/movie/new` and 1/20 on
 ## [1.1.1] — 2026-11-18
 
 Previous release. See git history for details.
+
+## [1.2.9] — 2026-11-28
+
+### Fixed (Javrate)
+
+- **Right-hand "推薦影片" sidebar had no badges.** A third card structure was
+  not covered at all:
+
+  ```html
+  <section class="right-side-movies">
+    <a class="right-movie-card best-movie-link"
+       data-movie-code="CAWB-073"
+       style="--bg-image: url(...)">   <!-- cover is a CSS background, no <img> -->
+  ```
+
+  The card *is* the `<a>`, so `card.querySelector('a[href*="/movie/detail/"]')`
+  could not find itself, `link` stayed null and the card was skipped.
+  The selector now includes `.right-side-movies .right-movie-card`, the link
+  resolution falls back to the element itself, and the badge sits on the `<a>`.
+
+- **Hotkeys did nothing while the player had focus.** Key events went to the
+  player iframe's document and never reached the page.
+  Shortcut handling is now shared (`handleShortcutKey`, `applyPictureFilterToVideo`);
+  the page tries its own `<video>` first and then each same-origin frame, and
+  `setupSameOriginFrameShortcuts()` also binds keydown/keyup directly inside
+  same-origin frames.
