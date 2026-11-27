@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.2
+// @version      1.2.5
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.2  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.5  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -86,13 +86,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.2';
+                return GM_info.script.version || '1.2.5';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.2';
+                return GM.info.script.version || '1.2.5';
             }
         } catch (e) {}
-        return '1.2.2';
+        return '1.2.5';
     })();
 
     'use strict';
@@ -2237,7 +2237,27 @@
     }
 
     function findVideoElement() {
-        const videos = Array.from(document.querySelectorAll('video'));
+        // v1.2.5: 排除卡片 hover 預覽片。
+        //   123av 的卡片（包括右欄「相關影片」）都有一個預覽 <video>，
+        //   滑鼠經過就插入 DOM。主頁面本身冇真正播放器（播放器喺 iframe 內），
+        //   所以 findVideoElement() 會揀中預覽片 → 字幕掛去 .video-thumb-wrapper
+        //   → 用戶見到「SRT 已載入但畫面冇字幕」。
+        //   真播放器特徵：src 係 blob:/m3u8，唔會係 preview.mp4。
+        const isPreview = (v) => {
+            try {
+                const cn = String(v.className || '');
+                const ds = String(v.getAttribute('data-src') || '');
+                const src = String(v.currentSrc || v.src || '');
+                if (cn.indexOf('preview') >= 0) return true;
+                if (ds.indexOf('preview.mp4') >= 0) return true;
+                if (src.indexOf('preview.mp4') >= 0) return true;
+                // 123av 的預覽片容器
+                if (v.closest && v.closest('.video-thumb-wrapper, .vside, .card__poster')) return true;
+                return false;
+            } catch (e) { return false; }
+        };
+
+        const videos = Array.from(document.querySelectorAll('video')).filter((v) => !isPreview(v));
 
         // v1.2.2: Javrate —— <video> 喺同源播放器 iframe 內（/player/v2）。
         //   主 document 冇 <video>，所以要連 iframe 一齊搵。
@@ -4270,6 +4290,13 @@
             if (e.target.closest && e.target.closest('.custom-control-panel input')) {
                  return; // Ignore if typing in panel inputs
              }
+            // v1.2.4: 123AV 主頁面冇 <video>（播放器喺跨網域 iframe 內），
+            //   主頁面按鍵根本冇 videoElement 可用，所以快捷鍵全部失效。
+            //   iframe 本身有 focus 時，按鍵事件係打入 iframe 嘅 document，
+            //   主頁面收唔到；所以 embed frame 內亦要自己監聽一次
+            //   （見 embedMode 分支，由 embed frame 自己處理）。
+            //   主頁面這邊如果冇 videoElement，就只處理「畫面調節」的顯示提示
+            //   （可調範圍有限，因為改唔到 iframe 內的 <video> style）。
             if (!videoElement || typeof videoElement.currentTime !== 'number') return;
 
             const key = e.key.toLowerCase();
@@ -4313,6 +4340,91 @@
                 isAccelerating = false;
             }
         });
+    }
+
+    // ============================================================
+    // v1.2.4: 123AV embed frame 內的快捷鍵
+    // ------------------------------------------------------------
+    // 主頁面冇 <video>，而 iframe 有 focus 時按鍵事件只會打入 iframe，
+    // 主頁面的 listener 收唔到。所以要在 embed frame 內自己監聽：
+    //   z = 加速、x = 後退、c = 前進、w/e r/t y/u = 畫面調節
+    // 畫面調節會直接套 CSS filter 到 iframe 內的 <video>（同源可見），
+    // 並用 postMessage 通知主頁面顯示 toast。
+    // ============================================================
+    const EMBED_KEY_MSG = '__subsensei_key_toast';
+    function setupEmbedShortcuts() {
+        document.addEventListener('keydown', function (e) {
+            var tag = (e.target && e.target.tagName) || '';
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable)) return;
+            var key = String(e.key || '').toLowerCase();
+            var v = document.querySelector('video');
+            if (!v) return;
+
+            function toast(msg) {
+                try {
+                    window.parent.postMessage({ tag: EMBED_KEY_MSG, text: msg }, '*');
+                } catch (err) {}
+            }
+
+            try {
+                if (key === shortcutKeys.accelerate && !isAccelerating) {
+                    v.playbackRate = accelerationRate;
+                    isAccelerating = true;
+                    toast('加速 x' + accelerationRate);
+                } else if (key === shortcutKeys.forward) {
+                    v.currentTime = Math.min(v.duration || Infinity, v.currentTime + skipTime);
+                    toast('前進 ' + skipTime + ' 秒');
+                } else if (key === shortcutKeys.backward) {
+                    v.currentTime = Math.max(0, v.currentTime - skipTime);
+                    toast('後退 ' + skipTime + ' 秒');
+                } else if (key === 'w' || key === 'e') {
+                    videoBrightness = clamp((videoBrightness + (key === 'e' ? 0.1 : -0.1)).toFixed(2), 0.5, 1.5);
+                    applyEmbedPictureFilter(v);
+                    toast(t('label.brightness') + ' ' + videoBrightness.toFixed(2));
+                } else if (key === 'r' || key === 't') {
+                    videoContrast = clamp((videoContrast + (key === 't' ? 0.1 : -0.1)).toFixed(2), 0.5, 1.5);
+                    applyEmbedPictureFilter(v);
+                    toast(t('label.contrast') + ' ' + videoContrast.toFixed(2));
+                } else if (key === 'y' || key === 'u') {
+                    videoSaturation = clamp((videoSaturation + (key === 'u' ? 0.1 : -0.1)).toFixed(2), 0, 2.0);
+                    applyEmbedPictureFilter(v);
+                    toast(t('label.saturation') + ' ' + videoSaturation.toFixed(2));
+                }
+            } catch (err) {
+                console.error('embed shortcut error', err);
+            }
+        });
+
+        document.addEventListener('keyup', function (e) {
+            if (String(e.key || '').toLowerCase() === shortcutKeys.accelerate && isAccelerating) {
+                var v = document.querySelector('video');
+                try { if (v) v.playbackRate = 1; } catch (err) {}
+                isAccelerating = false;
+            }
+        });
+    }
+
+    /** 把畫面調節套用到 iframe 內的 <video>（embed frame 模式用）。 */
+    function applyEmbedPictureFilter(v) {
+        if (!v) return;
+        var b = clamp(Number.isFinite(videoBrightness) ? videoBrightness : 1.0, 0.5, 1.5);
+        var c = clamp(Number.isFinite(videoContrast) ? videoContrast : 1.0, 0.5, 1.5);
+        var s = clamp(Number.isFinite(videoSaturation) ? videoSaturation : 1.0, 0, 2.0);
+        if (Math.abs(b - 1) < 0.001 && Math.abs(c - 1) < 0.001 && Math.abs(s - 1) < 0.001) {
+            v.style.filter = '';
+        } else {
+            v.style.filter = 'brightness(' + b + ') contrast(' + c + ') saturate(' + s + ')';
+        }
+    }
+
+    /** v1.2.4: 主頁面接收 embed frame 的快捷鍵提示，顯示成 toast。 */
+    function setupEmbedKeyToasts() {
+        const handler = (event) => {
+            const d = event && event.data;
+            if (!d || typeof d !== 'object' || d.tag !== EMBED_KEY_MSG) return;
+            if (typeof d.text === 'string' && d.text) showToast(d.text, 800);
+        };
+        window.addEventListener('message', handler);
     }
 
     /** Searches subtitles using Xunlei API. */
@@ -4781,15 +4893,23 @@ const VIDEO_CARD_SELECTOR_AV01 = '.group';
 // v1.2.0: 123AV 卡片本體係 <div class="card">（實測 /en/new）
 //   結構：div.card > div.card__poster > a.card__cover > img.card__img
 //         div.card > div.card__body > h3 > a.card__link
-//   ⚠️ 選擇器加 .grid > 前綴：其他頁面（例如側欄、搜尋建議）都有 .card，
-//      限死在 .grid 之下可以避免重複掛 badge。
-const VIDEO_CARD_SELECTOR_123AV = '.grid > .card';
-// v1.2.2: Javrate 卡片本體係 <div class="mg-item mg-card">（實測 /movie/new）
+// v1.2.0: 123AV 卡片本體係 <div class="card">（實測 /en/new）
+//   結構：div.card > div.card__poster > a.card__cover > img.card__img
+//         div.card > div.card__body > h3.card__title > a.card__link
+//   badge 疊在 .card__poster（position: static，要自己設 relative）
+// v1.2.4: 片頁右欄「相關影片」用完全另一套結構，冇 .card：
+//   <aside class="watch-side"> > ul.watch-side__list > li > a.vside
+//     > span.vside__thumb（背景圖） + span.vside__body > span.vside__title
+//   所以必須額外加入 `.vside`，掛載點係 a.vside 本身。
+const VIDEO_CARD_SELECTOR_123AV = '.grid > .card, aside.watch-side .vside';
+// v1.2.2: Javrate 卡片本體 <div class="mg-item mg-card">（實測 /movie/new）
 //   結構：div.mg-item.mg-card > div.mg-box > div.mg-picture > a.movie-card-link
 //         div.mg-item.mg-card > div.mg-box > div.mg-title  > a.movie-card-link
-//   卡片內有兩個 a.movie-card-link（封面 + 標題），指向同一個 detail 頁。
-//   badge 疊在 .mg-picture（封面容器）上。
-const VIDEO_CARD_SELECTOR_JAVRATE = '.mg-item.mg-card';
+// v1.2.3: ⚠️ Javrate 有兩套卡片 class！分類頁（例如 /{code}/menu/censored）
+//   用嘅係 **.mgn-item**（多咗個 n），容器係 .mgn-grid、封面係 .mgn-picture。
+//   之前只認 .mg-item.mg-card，所以分類頁完全冇 badge。
+//   兩個都支援。
+const VIDEO_CARD_SELECTOR_JAVRATE = '.mg-item.mg-card, .mgn-item';
 const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                            : IS_AV01 ? VIDEO_CARD_SELECTOR_AV01
                            : IS_123AV ? VIDEO_CARD_SELECTOR_123AV
@@ -4842,14 +4962,15 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         // v1.2.0: 123AV 卡片連結 /{lang}/v/{slug} —— 同主頁面共用解析，
         //   避免 -uncensored-leaked 後綴被當成片號一部分。
         if (IS_123AV) return parse123avVideoId(path);
-        // v1.2.2: Javrate —— 卡片連結同樣係 UUID，改由卡片內文抽番號
+        // v1.2.2: Javrate —— 卡片連結同樣係 UUID，改由卡片元素讀片號
+        //   v1.2.3: 優先讀 data-movie-code 屬性（最可靠），再退到文字
         if (IS_JAVRATE) {
-            var cardText = '';
+            var jrCard = null;
             try {
-                var cardEl = link.closest('.mg-card') || link.closest('.mg-item') || link.parentElement;
-                if (cardEl) cardText = cardEl.textContent;
+                jrCard = link.closest('.mg-card') || link.closest('.mgn-item')
+                      || link.closest('.mg-item');
             } catch (e) {}
-            return javrateCodeFromText(cardText);
+            return javrateCodeFromCard(jrCard);
         }
         const last = segments[segments.length - 1];
         // First try FC2 pattern
@@ -4905,7 +5026,13 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             link = card.querySelector('a[href*="/video/"]');
         } else if (IS_123AV) {
             // v1.2.0: 123AV：揀 /v/ 連結（封面 a.card__cover 或標題 a.card__link）
-            link = card.querySelector('a[href*="/v/"]');
+            // v1.2.4: 右欄「相關影片」的卡片本身**就係** <a class="vside">，
+            //   querySelector 搵唔到自己，所以要 fallback 去 card 本身。
+            if (card.matches && card.matches('a[href*="/v/"]')) {
+                link = card;
+            } else {
+                link = card.querySelector('a[href*="/v/"]');
+            }
         } else if (IS_JAVRATE) {
             // v1.2.2: Javrate：揀 detail 頁連結（卡片內有兩個，同一個目標）
             link = card.querySelector('a[href*="/movie/detail/"]');
@@ -4926,11 +5053,17 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         
         // Find container for badge — reference from 字幕小姐 working code
         let container = null;
-        if (IS_JAVRATE && card.matches('.mg-card')) {
-            // v1.2.2: Javrate —— badge 疊在 .mg-picture（封面圖容器）上。
-            //   必須排喺其他分支之前，因為 jable/av01 條件都可能誤中。
-            container = card.querySelector('.mg-picture');
-            if (!container) container = card.querySelector('.mg-box') || card;
+        if (IS_JAVRATE && card.matches('.mg-card, .mgn-item')) {            // v1.2.3: Javrate —— badge 疊在封面容器上。
+            //   兩套 class：.mg-picture（/movie/new）同 .mgn-picture（分類頁）。
+            container = card.querySelector('.mg-picture') || card.querySelector('.mgn-picture');
+            if (!container) container = card.querySelector('.mg-box, .mgn-box') || card;
+            if (getComputedStyle(container).position === 'static') {
+                container.style.position = 'relative';
+            }
+        } else if (IS_123AV && card.matches('.vside')) {
+            // v1.2.4: 123av 右欄「相關影片」卡片（a.vside）。
+            //   badge 疊在 a.vside 本身，掛到 .vside__thumb（封面）更好。
+            container = card.querySelector('.vside__thumb') || card;
             if (getComputedStyle(container).position === 'static') {
                 container.style.position = 'relative';
             }
@@ -5309,7 +5442,11 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
     }
 
     function parse123avVideoId(pathname) {
-        var segs = String(pathname || '').split('/').filter(function (x) { return x.length > 0; });
+        // v1.2.4: 剝走 hash 錨點。片頁右欄「相關影片」的連結係
+        //   /tw/v/mida-854-uncensored-leaked#c353089466de229bf0fa7db3d9937ba2_watch-similar
+        //   如果唔剝走，hash 會黏在 slug 後面令解析失敗 → 右欄完全冇 badge。
+        var clean = String(pathname || '').split('#')[0].split('?')[0];
+        var segs = clean.split('/').filter(function (x) { return x.length > 0; });
         var idx = -1;
         for (var i = 0; i < segs.length; i++) {
             if (segs[i].toLowerCase() === 'v') { idx = i; break; }
@@ -5320,25 +5457,70 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         return parse123avSlug(slug);
     }
 
-    // ===== v1.2.2: Javrate 片號解析 =====
+    // ===== v1.2.3: Javrate 片號解析 =====
     //   Javrate 的片頁網址係 UUID，冇片號：
     //     /movie/detail/e9b9f7bf-80e3-40b8-a51b-3af767c2e179.html
-    //   片號要由頁面內容抽：
-    //     1) <div class="info-row"> 內的 label「番號」→ value「MIDA-872」（最可靠）
-    //     2) h1 開頭（MIDA-872\n『中文字幕』…）
-    //     3) title（MIDA-872 『中文字幕』 … | Javrate）
-    //   全名錄（搜尋頁／分類頁）一律回空字串。
-    var JAVRATE_CODE_RE = /\b([A-Za-z]{2,10})[-_](\d{2,5})\b/;
+    //   但網站自己**有喺 DOM 提供片號**，比抽文字可靠得多：
+    //     <a class="movie-card-link" data-movie-id="…" data-movie-code="10MU-112726-01">
+    //     <img class="mgn-cover" alt="10MU-112726-01">
+    //   片詳情頁則有「番號」欄位。
+    //   讀取優先次序（越前越準）：
+    //     卡片：data-movie-code → img alt → a title → 卡片文字
+    //     詳情頁：「番號」欄位 → data-movie-code → h1 → title
+    var JAVRATE_CODE_STRICT = /^[A-Za-z0-9]{1,12}(?:[-_][A-Za-z0-9]{1,12})+$/;
 
+    /** 驗證係唔係一個似樣的片號（避免把純年份 2026 當片號）。 */
+    function isJavrateCodeLike(value) {
+        if (!value) return false;
+        var v = String(value).trim();
+        if (v.length < 4 || v.length > 40) return false;
+        if (!/[A-Za-z]/.test(v) || !/[0-9]/.test(v)) return false;   // 必須字母+數字
+        return JAVRATE_CODE_STRICT.test(v);
+    }
+
+    /** 由一段文字抽出片號（退路用）。 */
     function javrateCodeFromText(text) {
         if (!text) return '';
-        var m = String(text).match(JAVRATE_CODE_RE);
-        if (!m) return '';
-        return (m[1] + '-' + m[2]).toUpperCase();
+        var s = String(text);
+        // 先試「有字母開頭」的標準寫法
+        var m = s.match(/\b([A-Za-z]{2,10}[-_]\d{2,8}(?:[-_]\d{1,8})*)\b/);
+        if (m) return m[1].toUpperCase();
+        // 再試「數字開頭」的廠牌寫法（10MU-112726-01 / 1PONDO-…）
+        m = s.match(/\b(\d{1,2}[A-Za-z]{1,6}[-_]\d{2,8}(?:[-_]\d{1,8})*)\b/);
+        if (m) return m[1].toUpperCase();
+        return '';
+    }
+
+    /** 由卡片元素讀片號（最可靠：data-movie-code）。 */
+    function javrateCodeFromCard(card) {
+        if (!card) return '';
+        try {
+            var withCode = card.querySelector('[data-movie-code]');
+            if (withCode) {
+                var c = withCode.getAttribute('data-movie-code');
+                if (isJavrateCodeLike(c)) return c.toUpperCase();
+            }
+            var img = card.querySelector('img[alt]');
+            if (img) {
+                var a = img.getAttribute('alt');
+                if (isJavrateCodeLike(a)) return a.toUpperCase();
+            }
+            var titled = card.querySelector('a[title]');
+            if (titled) {
+                var fromTitle = javrateCodeFromText(titled.getAttribute('title'));
+                if (fromTitle) return fromTitle;
+            }
+            var strong = card.querySelector('strong');
+            if (strong) {
+                var fromStrong = javrateCodeFromText(strong.textContent);
+                if (fromStrong) return fromStrong;
+            }
+        } catch (e) {}
+        return javrateCodeFromText(card.textContent);
     }
 
     function getJavrateVideoID() {
-        // 1) 番號欄位（最準）
+        // 1) 番號欄位（詳情頁最準）
         try {
             var rows = document.querySelectorAll('.info-row');
             for (var i = 0; i < rows.length; i++) {
@@ -5348,13 +5530,24 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                 if (!labelEl || !valueEl) continue;
                 var label = labelEl.textContent.replace(/\s+/g, '');
                 if (label.indexOf('番號') >= 0 || /code|品番/i.test(label)) {
-                    var v = javrateCodeFromText(valueEl.textContent);
-                    if (v) return v;
+                    var raw = valueEl.textContent.trim();
+                    if (isJavrateCodeLike(raw)) return raw.toUpperCase();
+                    var parsed = javrateCodeFromText(raw);
+                    if (parsed) return parsed;
                 }
             }
         } catch (e) {}
 
-        // 2) h1 開頭
+        // 2) 詳情頁主播放器附近的 data-movie-code
+        try {
+            var el = document.querySelector('.player-box [data-movie-code], [data-movie-code]');
+            if (el) {
+                var dc = el.getAttribute('data-movie-code');
+                if (isJavrateCodeLike(dc)) return dc.toUpperCase();
+            }
+        } catch (e) {}
+
+        // 3) h1 開頭
         try {
             var h1 = document.querySelector('h1');
             if (h1) {
@@ -5364,7 +5557,7 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             }
         } catch (e) {}
 
-        // 3) document.title
+        // 4) document.title
         try {
             var tv = javrateCodeFromText(document.title);
             if (tv) return tv;
@@ -5585,18 +5778,26 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         if (IS_123AV_EMBED) {
             setupSubtitleDisplay();   // 只建字幕 div 並掛入播放器
             initPlayer();             // 綁定 iframe 內的 <video>（計時用）
+            setupEmbedShortcuts();    // v1.2.4: iframe 內自己處理快捷鍵
             console.log('SubSensei: 123AV embed frame 模式（只顯示字幕，不建面板）');
             return;
         }
 
         restoreAuth();               // Restore PocketBase auth from localStorage
-        setupSubtitleDisplay();    // Prepare subtitle div (applies initial position)
+        // v1.2.5: 123AV 主頁面唔應該建字幕元素。
+        //   播放器喺跨網域 iframe 內，主頁面掛字幕只會掛到 .player（iframe 上面），
+        //   睇落好似「字幕已載入但畫面冇字幕」。字幕一律由 embed frame 自己建。
+        if (!IS_123AV) {
+            setupSubtitleDisplay();    // Prepare subtitle div (applies initial position)
+        }
         createControlPanel();      // Create the main controls (including position input)
         createShowControlsButton();// Create the hidden 'show' button
         hideControlPanel();        // Start collapsed to save space
         window.addEventListener('resize', handleViewportChange);
         setupPlayerBridge();       // Bridge actual page player state into Userscripts context
         setupShortcuts();          // Setup keyboard listeners
+        // v1.2.4: 123AV 快捷鍵喺 iframe 內處理，經 postMessage 通知主頁面顯示提示
+        if (IS_123AV) setupEmbedKeyToasts();
         initPlayer();              // Connect to the video element
         initListPageBadges();      // List page subtitle badges
         console.log("Missav Script: Initialization complete.");

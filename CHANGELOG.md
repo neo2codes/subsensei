@@ -2,6 +2,59 @@
 
 All notable changes to SubSensei are documented here.
 
+## [1.2.5] — 2026-11-27
+
+### Fixed (123AV)
+
+- **No badges in the right-hand "相關影片" sidebar.** Those cards are a
+  completely different structure with no `.card`:
+  `<aside class="watch-side"> > ul.watch-side__list > li > a.vside`. Worse, when
+  the matched element *is* the `<a>` itself, `card.querySelector('a[href*="/v/"]')`
+  cannot find itself, so `link` was `null` and the card was skipped. The card
+  selector now includes `aside.watch-side .vside`, the link resolution falls back
+  to the element itself, and the badge is mounted on `.vside__thumb`.
+- **"SRT loaded" but no subtitle on the video.** The 123av page has no player of
+  its own — the real `<video>` lives in a cross-origin iframe — but 123av cards
+  contain hover preview `<video>` elements. The page-side script picked a preview
+  video and mounted the subtitle on `.video-thumb-wrapper` / `.player`, i.e. on
+  top of the iframe where it cannot be seen. Now:
+  - `findVideoElement()` ignores preview videos (class contains `preview`,
+    `data-src`/`src` pointing at `preview.mp4`, or inside
+    `.video-thumb-wrapper` / `.vside` / `.card__poster`)
+  - the 123av main page no longer creates a subtitle element at all; subtitles
+    are always owned by the player frame
+- **All shortcuts dead on 123AV** (`z`/`x`/`c` and `w e r t y u`). The main page
+  has no `<video>`, so `setupShortcuts()` returned immediately; and when the
+  iframe has focus, key events go to the frame and never reach the page. Now an
+  embed-frame `setupEmbedShortcuts()` handles `z`/`x`/`c` plus the picture
+  adjustments, applies the CSS filter to the frame's own `<video>`, and reports
+  back to the page with `postMessage` so the toast still appears.
+
+## [1.2.3] — 2026-11-27
+
+### Fixed (Javrate)
+
+- **Classification pages had no badges at all.** Javrate uses two different card
+  class sets: `.mg-item.mg-card` (on `/movie/new`) and **`.mgn-item`** on
+  category pages such as `/{code}/menu/censored`. Only the first was recognised.
+  Both are supported now, with the badge mounted on `.mg-picture` or
+  `.mgn-picture`.
+- **Some cards produced no code.** The code is now read from the attribute the
+  site already provides — `data-movie-code` — instead of scraping text, with
+  `img[alt]`, `a[title]`, `strong` and finally the card text as fallbacks, and a
+  stricter shape check so that bare years such as `2026` are never treated as
+  codes. Uncensored-label codes such as `10MU-112726-01` now resolve correctly.
+
+Coverage after the fix (previously 58/60 on `/movie/new` and 1/20 on
+`/menu/uncensored`):
+
+| page | cards | badges |
+|---|---|---|
+| `/{code}/menu/censored` | 20 | 20 |
+| `/movie/new` | 60 | 60 |
+| `/menu/uncensored` | 20 | 20 |
+| `/movie/subtitle` | 60 | 60 |
+
 ## [1.2.2] — 2026-11-27
 
 ### Added
