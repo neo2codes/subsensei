@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.1.1
+// @version      1.2.0
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -22,7 +22,10 @@
 // @match        *://www.av01.media/*
 // @match        *://av01.tv/*
 // @match        *://www.av01.tv/*
-// @noframes
+// @match        *://123av.com/*
+// @match        *://www.123av.com/*
+// @match        *://sadie-shop.site/*
+// @match        *://*.sadie-shop.site/*
 // @grant        GM.xmlHttpRequest
 // @grant        GM.openInTab
 // @grant        GM_xmlhttpRequest
@@ -43,7 +46,14 @@
 
 // ==/UserScript==
 
-/* v1.1.1  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md */
+/* v1.2.0  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+ *
+ * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
+ *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
+ *   入面的 <video>，所以上面加咗 sadie-shop.site 的 @match 並移除 @noframes，
+ *   令 script 自動跑入 iframe 內顯示字幕。
+ *   ⚠️ 如果 123av 日後更換播放器網域，需要喺上面加新 @match（FAQ 有說明）。
+ */
 
 (function () {
 
@@ -53,6 +63,13 @@
     const IS_JABLE = HOST.indexOf('jable.tv') >= 0 || HOST.indexOf('fs1.app') >= 0;
     // AV01 家族（av01.media + av01.tv，結構相同）
     const IS_AV01 = HOST.indexOf('av01.') >= 0;
+    // v1.2.0: 123AV（123av.com）
+    const IS_123AV = /(^|\.)123av\.com$/i.test(HOST);
+    // v1.2.0: 123AV 的播放器 iframe（例 sadie-shop.site）。
+    //   呢個 frame 內有真正的 <video>，字幕就係喺呢度渲染。
+    //   ⚠️ 喺呢個 frame 內唔應該做：列表頁 badge、番號查詢、PocketBase 擷取
+    //      （embed 頁冇片號，亦唔係用戶睇緊嘅頁面）。
+    const IS_123AV_EMBED = /(^|\.)sadie-shop\.site$/i.test(HOST) && !IS_123AV;
 
     // v1.5.63: 版本號（優先讀 Tampermonkey 的 @version，fallback 硬編碼）
     //   顯示在面板頂部，方便用戶回報時講清楚用邊個版本。
@@ -60,13 +77,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.1.1';
+                return GM_info.script.version || '1.2.0';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.1.1';
+                return GM.info.script.version || '1.2.0';
             }
         } catch (e) {}
-        return '1.1.1';
+        return '1.2.0';
     })();
 
     'use strict';
@@ -94,7 +111,9 @@
         '.video-player',
         // v1.5.61: AV01 播放器容器（實測：video 的祖父有 aspect-video + bg-gray-900）
         '.aspect-video.bg-gray-900',
-        '[class*="aspect-video"][class*="overflow-hidden"]'
+        '[class*="aspect-video"][class*="overflow-hidden"]',
+        // v1.2.0: 123AV 播放器容器（<div class="player"> 包住 <iframe>）
+        '.player'
     ];
     const VIDEO_ANCESTOR_SELECTORS = [
         ...VIDEO_CONTAINER_SELECTORS,
@@ -1463,7 +1482,19 @@
     function addStyle(css) {
         const style = document.createElement('style');
         style.textContent = css;
-        (document.head || document.documentElement).appendChild(style);
+        // v1.2.0: 修復 —— 原本直接 (document.head || document.documentElement).appendChild()。
+        //   但 123av 這類站點，Tampermonkey 有時會在 <html>/<head> 仍未建立時就執行
+        //   script（實測 @run-at document-end 仍然會，因為 SPA/HTML 解析時序），
+        //   兩者皆 null 就拋 TypeError，整個 IIFE 死掉 → 面板/字幕全部唔出現。
+        //   改成：有 head 就即刻掛；否則等 DOMContentLoaded 再掛。
+        const host = document.head || document.documentElement;
+        if (host) {
+            host.appendChild(style);
+        } else {
+            document.addEventListener('DOMContentLoaded', function () {
+                (document.head || document.documentElement)?.appendChild(style);
+            }, { once: true });
+        }
         return style;
     }
 
@@ -2212,7 +2243,10 @@
         applyVideoPictureFilter();
         // Auto-fetch subtitle on entering a video page (after a short delay so the
         // video ID / player is ready). Silent when not logged in or quota exhausted.
-        const autoId = getCurrentVideoID();
+        // v1.2.0: 123AV 的 embed frame 唔應該自動擷取 —— 佢個網址冇番號，
+        //   自動擷取只會浪費配額。字幕應由用戶喺該 frame 內自行載入
+        //   （面板的「本地字幕」或「擷取」按鈕）。
+        const autoId = IS_123AV_EMBED ? '' : getCurrentVideoID();
         if (autoId) {
             setTimeout(() => autoTryFetch(autoId), 800);
         }
@@ -4084,7 +4118,11 @@
             if (attempts >= 30) {
                 clearInterval(checkPlayerInterval);
                 console.error('Missav Script: Failed to find HTML5 video after 15 seconds.');
-                showToast(t('err.noPlayer'), 5000);
+                // v1.2.0: 123AV 主頁面本身冇 <video>（播放器喺 iframe 內），
+                //   主框架搵唔到係正常，唔應該彈「無法連接播放器」。
+                if (!IS_123AV) {
+                    showToast(t('err.noPlayer'), 5000);
+                }
             }
         }, 500);
     }
@@ -4321,6 +4359,19 @@
     /** Extracts video ID from URL. */
     function getCurrentVideoID() {
         try {
+            // v1.2.0: 123AV 專用解析 —— 必須排最前。
+            //   123av 網址：/{lang}/v/{slug}
+            //     片頁：/en/v/idpc-039                       -> IDPC-039
+            //           /en/v/start-677-uncensored-leaked      -> START-677
+            //           /en/v/fc2-ppv-5014920                  -> FC2-PPV-5014920
+            //     列表：/en/new, /en/hot, /en/all              -> 空
+            //     女優：/en/actresses/abc                      -> 空
+            //   唔可以靠下面 missav 的邏輯：它會把路徑最後一段含數字就當片號，
+            //   遇到 /en/v/xxx-uncensored-leaked 會把 "-uncensored-leaked" 一齊當片號。
+            if (IS_123AV) {
+                return parse123avVideoId(location.pathname);
+            }
+
             // v1.5.68: 排除 missav 的非影片頁面
             //   missav URL 結構：/{paginator}/{slug}
             //     片頁：/dm31/abw-018            -> ABW-018
@@ -4586,8 +4637,15 @@ const VIDEO_CARD_SELECTOR_JABLE = '.video-img-box';
 //   結構：<a href="/{lang}/video/{id}/{code}"> > div.group > div.flex-none...
 //   badge 疊在 .aspect-video-av01-cover（img 的父層，position: relative）
 const VIDEO_CARD_SELECTOR_AV01 = '.group';
+// v1.2.0: 123AV 卡片本體係 <div class="card">（實測 /en/new）
+//   結構：div.card > div.card__poster > a.card__cover > img.card__img
+//         div.card > div.card__body > h3 > a.card__link
+//   ⚠️ 選擇器加 .grid > 前綴：其他頁面（例如側欄、搜尋建議）都有 .card，
+//      限死在 .grid 之下可以避免重複掛 badge。
+const VIDEO_CARD_SELECTOR_123AV = '.grid > .card';
 const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                            : IS_AV01 ? VIDEO_CARD_SELECTOR_AV01
+                           : IS_123AV ? VIDEO_CARD_SELECTOR_123AV
                            : VIDEO_CARD_SELECTOR_MISSAV;
     const BADGE_CACHE_KEY = 'missav_badge_cache';
     const BADGE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
@@ -4633,6 +4691,9 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         const path = new URL(link.href, location.origin).pathname;
         const segments = path.split('/').filter(s => s.length > 0);
         if (segments.length === 0) return '';
+        // v1.2.0: 123AV 卡片連結 /{lang}/v/{slug} —— 同主頁面共用解析，
+        //   避免 -uncensored-leaked 後綴被當成片號一部分。
+        if (IS_123AV) return parse123avVideoId(path);
         const last = segments[segments.length - 1];
         // First try FC2 pattern
         const fc2Match = last.match(/^fc2[-_]?(ppv)?[-_]?(\d{5,})$/i);
@@ -4685,6 +4746,9 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         } else if (IS_AV01) {
             // v1.5.60: AV01：卡片內的第一個 /video/ 連結
             link = card.querySelector('a[href*="/video/"]');
+        } else if (IS_123AV) {
+            // v1.2.0: 123AV：揀 /v/ 連結（封面 a.card__cover 或標題 a.card__link）
+            link = card.querySelector('a[href*="/v/"]');
         }
         if (!link) link = card.querySelector('a');
         if (!link) return;
@@ -4702,7 +4766,16 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         
         // Find container for badge — reference from 字幕小姐 working code
         let container = null;
-        if (card.matches('.card')) {
+        if (IS_123AV && card.matches('.card')) {
+            // v1.2.0: 123AV —— badge 疊在 .card__poster（封面圖容器）上面。
+            //   必須排在 card.matches('.card') 之前，否則會落到 missav 分支
+            //   搵 .card-img-top（123av 冇呢個 class）而掛唔到。
+            container = card.querySelector('.card__poster');
+            if (!container) container = card.querySelector('.card__cover') || card;
+            if (getComputedStyle(container).position === 'static') {
+                container.style.position = 'relative';
+            }
+        } else if (card.matches('.card')) {
             container = card.querySelector('.card-img-top');
         } else if (card.matches('a[x-show*="item.dvd_id"]')) {
             // Right sidebar cards — mount badge directly on the a tag
@@ -4982,6 +5055,64 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
     var XUNLEI_BADGE_RETRIES = 2;        // 額外重試次數（總共 3 次請求）
     var XUNLEI_BADGE_RETRY_DELAY = 800;  // 每次重試間隔（毫秒）
 
+    // ===== v1.2.0: 123AV 片號解析（主頁面同列表卡片共用）=====
+    //   123av 的 slug 同 missav 相近，但多數帶「版本後綴」：
+    //     idpc-039                       -> IDPC-039
+    //     idpc-039-uncensored-leaked     -> IDPC-039
+    //     start-677-uncensored-leaked    -> START-677
+    //     sgki-110-lada                  -> SGKI-110
+    //     fc2-ppv-5014920                -> FC2-PPV-5014920
+    //     h_066x1002                     -> H_066X1002
+    //     55t2800600                     -> 55T2800600
+    //   冇數字 = 分類頁／女優頁，一律回空字串，唔會產生假片號。
+    var AV123_SLUG_NOISE = /-(?:uncensored|decensored|censored|reduced|mosaic|leaked|leak|lada|hd|fhd|4k|sd|sub|subbed|chinese-subtitle|english-subtitle)$/i;
+
+    function parse123avSlug(slug) {
+        if (!slug) return '';
+        var s = String(slug).toLowerCase();
+        if (!/[0-9]/.test(s)) return '';
+
+        // 1) FC2
+        var fc2 = s.match(/^fc2[-_]?(?:ppv)?[-_]?(\d{5,})/i);
+        if (fc2) return 'FC2-PPV-' + fc2[1];
+
+        // 2) H_ 混合格式
+        var hM = s.match(/^(h_\d+[a-z0-9]*)/i);
+        if (hM) return hM[1].toUpperCase();
+
+        // 3) 數字開頭
+        var numM = s.match(/^(\d{2,}[a-z]{0,6}\d{3,})(?:[-_].*)?$/i);
+        if (numM) return numM[1].toUpperCase();
+
+        // 4) 標準格式 —— 先剝走版本後綴
+        var stripped = s;
+        for (var guard = 0; guard < 4; guard++) {
+            var next = stripped.replace(AV123_SLUG_NOISE, '');
+            if (next === stripped || !next) break;
+            stripped = next;
+        }
+        var std = stripped.match(/^([a-z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)$/i);
+        if (std) return (std[1] + '-' + std[2].replace(/_/g, '-')).toUpperCase();
+
+        // 5) 寬鬆版
+        var loose = s.match(/^([a-z]{2,10})[-_]?(\d{2,8})/i);
+        if (loose) return (loose[1] + '-' + loose[2]).toUpperCase();
+
+        return '';
+    }
+
+    function parse123avVideoId(pathname) {
+        var segs = String(pathname || '').split('/').filter(function (x) { return x.length > 0; });
+        var idx = -1;
+        for (var i = 0; i < segs.length; i++) {
+            if (segs[i].toLowerCase() === 'v') { idx = i; break; }
+        }
+        if (idx < 0 || idx + 1 >= segs.length) return '';
+        var slug = segs[idx + 1];
+        try { slug = decodeURIComponent(slug); } catch (e) {}
+        return parse123avSlug(slug);
+    }
+
     /** Check Xunlei for badge */
     function checkXunleiForBadge(vid, badge) {
         var attemptsLeft = XUNLEI_BADGE_RETRIES;
@@ -5190,32 +5321,71 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         setupPlayerBridge();       // Bridge actual page player state into Userscripts context
         setupShortcuts();          // Setup keyboard listeners
         initPlayer();              // Connect to the video element
-        initListPageBadges();      // List page subtitle badges
+        // v1.2.0: 123AV 的 embed frame 只負責播片＋顯示字幕，
+        //   冇列表頁亦冇片號，所以唔需要 badge 掃描。
+        if (!IS_123AV_EMBED) {
+            initListPageBadges();      // List page subtitle badges
+        }
         console.log("Missav Script: Initialization complete.");
 
         // v1.5.40: 延遲 3 秒後靜默補領 Founder（付款後 webhook 未能對上的情況）
-        setTimeout(() => { autoClaimFounder(false); }, 3000);
+        if (!IS_123AV_EMBED) {
+            setTimeout(() => { autoClaimFounder(false); }, 3000);
+        }
     }
 
     // Use MutationObserver or fallback timer to start initialization
     let initStarted = false;
-    const observer = new MutationObserver((mutationsList, obs) => {
-        const playerElement = findVideoElement();
-        if (playerElement && !initStarted) {
-             console.log("Missav Script: Player element detected, running main script.");
-             initStarted = true;
-             obs.disconnect();
-             initializeScript();
-         }
-    });
+    // v1.2.0: 修復 —— 原本 observer.observe(document.documentElement || document.body)。
+    //   但 script 有機會喺 <html> 之前就執行（實測 123av 會觸發），
+    //   兩者皆 null → observe() 拋 "parameter 1 is not of type 'Node'"，
+    //   整個 IIFE 即刻死掉，連 4 秒後的 fallback timer 都唔會設定，
+    //   結果面板／字幕／badge 全部唔出現。
+    //   改成：documentElement 未存在時等 DOMContentLoaded 再掛觀察。
+    function startInitObserver() {
+        const root = document.documentElement || document.body;
+        if (root) {
+            observer.observe(root, { childList: true, subtree: true });
+        } else {
+            document.addEventListener('DOMContentLoaded', function () {
+                observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
+                // DOM 已經好充分，直接試一次（唔等 mutation）
+                tryRunInit();
+            }, { once: true });
+        }
+    }
 
-    observer.observe(document.documentElement || document.body, { childList: true, subtree: true });
+    function tryRunInit() {
+        if (initStarted) return;
+        const playerElement = findVideoElement();
+        if (playerElement) {
+            console.log("Missav Script: Player element detected, running main script.");
+            initStarted = true;
+            try { observer.disconnect(); } catch (e) {}
+            initializeScript();
+            return;
+        }
+        if (IS_123AV && document.readyState !== 'loading') {
+            const hasPlayerBox = !!document.querySelector('.player iframe, iframe.player__frame');
+            const hasCards = !!document.querySelector(VIDEO_CARD_SELECTOR);
+            if (hasPlayerBox || hasCards) {
+                console.log("Missav Script: 123AV 頁面就緒（無需 <video>），執行初始化。");
+                initStarted = true;
+                try { observer.disconnect(); } catch (e) {}
+                initializeScript();
+            }
+        }
+    }
+
+    const observer = new MutationObserver(() => { tryRunInit(); });
+
+    startInitObserver();
 
     setTimeout(() => {
         if (!initStarted) {
              console.log("Missav Script: Fallback timer triggered, attempting initialization.");
              initStarted = true; // Prevent double initialization
-             observer.disconnect();
+             try { observer.disconnect(); } catch (e) {}
              initializeScript();
          }
      }, 4000); // Increased fallback timer slightly

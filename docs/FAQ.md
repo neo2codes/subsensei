@@ -314,8 +314,33 @@ SubSensei 贊助者額度係我哋嘅**回贈**，唔係商品交易。
 | Jable | ✅ |
 | fs1.app（Jable 鏡像）| ✅ |
 | AV01（av01.media / av01.tv）| ✅ |
+| 123AV（123av.com）| ✅ v1.2.0 新增 |
 | Supjav | 🔜 計劃中 |
 | JAVXXX | 🔜 計劃中 |
+
+### Q: 123AV 嘅字幕係點運作？（技術說明）
+
+**A:** 123AV 同其他站唔同 —— 佢嘅播放器唔係頁面本身嘅 `<video>`，
+而係一個指向**另一個網域**（`sadie-shop.site`）嘅 `<iframe>`，
+真正嘅影片只存在於該 iframe 之內。
+
+瀏覽器嘅同源政策（Same-Origin Policy）禁止主頁面存取跨網域 iframe 嘅內容，
+所以 SubSensei **必須喺該 iframe 內部執行**才畫得到字幕。
+
+因此 v1.2.0 嘅做法係：
+
+1. 移除原本嘅 `@noframes`（該指令會禁止 script 喺任何 iframe 內執行）
+2. 為播放器網域加上 `@match`，令 userscript 管理器自動注入到該 frame
+
+效果：
+
+| 位置 | SubSensei 做嘅嘢 |
+|---|---|
+| 123av.com 主頁面 | 控制面板、番號解析、列表頁字幕徽章 |
+| 播放器 iframe | 影片計時、字幕顯示、快捷鍵、畫面調節 |
+
+> **注意**：如果 123AV 日後更換播放器網域，需要更新 script 嘅 `@match`
+> （見 `dist/subsensei.user.js` 檔頭註解）。屆時請回報。
 
 ### Q: 同其他字幕 script 衝突？
 

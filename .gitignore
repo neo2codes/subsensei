@@ -28,3 +28,6 @@ temp/
 # 未上線的草稿
 README.draft.md
 CHANGELOG.local.md
+
+# 本地測試工具（CDP harness、fixtures、截圖）
+_test/

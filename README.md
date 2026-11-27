@@ -227,15 +227,21 @@ Tampermonkey 官方 FAQ 已標明：
 
 ## 支援平台
 
-目前支援 **3 個主流影片平台**：
+目前支援 **5 個影片平台系列（共 15 個域名）**：
 
-| 平台 | 說明 |
+| 平台 | 域名 |
 |---|---|
-| **平台 A** | 主流影片串流網站 |
-| **平台 B** | 主流影片串流網站 |
-| **平台 C** | 主流影片串流網站 |
+| **MISSAV** | missav123.com · missav.ws · missav.ai · missav.com · missav.live |
+| **Jable** | jable.tv · www.jable.tv |
+| **fs1.app**（Jable 鏡像）| fs1.app · www.fs1.app |
+| **AV01** | av01.media · www.av01.media · av01.tv · www.av01.tv |
+| **123AV**（v1.2.0 新增）| 123av.com · www.123av.com |
 
 安裝腳本後，造訪任一支援的影片頁面即可自動載入字幕。
+
+> **關於 123AV**：該站嘅播放器係跨網域 `<iframe>`，SubSensei 會同時喺
+> 主頁面（面板／徽章）同播放器 frame（字幕）執行。詳見
+> [FAQ](docs/FAQ.md#q-123av-嘅字幕係點運作技術說明)。
 
 **想支援其他平台？**
 
