@@ -331,3 +331,29 @@ Previous release. See git history for details.
 
   Verified in the real Tampermonkey install: `sideCards: 16 / sideBadges: 16`
   (was 0), `allBadges: 42` (was 26).
+
+## [1.2.11] — 2026-11-29
+
+### Fixed
+
+- **123AV: the first "fetch subtitle" produced mismatched subtitles; a second
+  fetch was correct.** A timing race: the page pushes the SRT into the
+  cross-origin player frame (`sadie-shop.site`), but on the first attempt the
+  frame may not have finished registering its receiver or mounting the
+  subtitle container, so the message was lost or overwritten.
+  The frame now replies with `{ type: 'ack' }` immediately, and the page
+  re-sends every 1.2 s (up to 5 times) until acknowledged.
+
+- **Javrate badges stuck on "偵測" (checking).**
+  PocketBase answers an invalid token with HTTP **200 and an empty list**, not
+  401. The batch query therefore "succeeded" with no hits, every code fell back
+  to Xunlei, and Xunlei retries each code up to 3 × 800 ms — 60 cards stayed on
+  "checking" for a very long time.
+  Two changes:
+  1. **Token health probe** — when a batch returns zero hits, query
+     `/records?perPage=1&fields=id` first. If that is also empty the token is
+     dead: clear it, mark the batch as "無" and prompt a re-login instead of
+     hammering Xunlei.
+  2. **Bounded concurrency when logged out** — the unauthenticated Xunlei path
+     used to run strictly one at a time (worst case 144 s for 60 cards); it now
+     runs at most 6 in parallel.

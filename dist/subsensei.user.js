@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.10
+// @version      1.2.11
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.10  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.11  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.10';
+                return GM_info.script.version || '1.2.11';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.10';
+                return GM.info.script.version || '1.2.11';
             }
         } catch (e) {}
-        return '1.2.10';
+        return '1.2.11';
     })();
 
     'use strict';
@@ -4440,7 +4440,12 @@
     // 「本地字幕加載成功」但影片上完全冇字幕。
     // ============================================================
 
-    /** 主頁面側：把字幕原文送進播放器 iframe。 */
+    /** 主頁面側：把字幕原文送進播放器 iframe。
+     *  v1.2.11: 加上重送機制。
+     *   實測「第一次撳擷取字幕唔對、再撳一次就正常」= 典型的時序競態：
+     *   iframe 可能尚未完成接收器註冊／未掛好字幕元素，第一則訊息就丟失。
+     *   對策：送出後若 1.2 秒內未收到 iframe 的 ack，就再送一次，最多 5 次。
+     */
     function pushSubtitleToEmbed(srtText, langLabel) {
         if (!IS_123AV || !srtText) return false;
         const frame = document.querySelector('iframe.player__frame')
@@ -4449,18 +4454,39 @@
             console.warn('SubSensei: 找不到播放器 iframe，字幕無法傳送');
             return false;
         }
-        try {
-            frame.contentWindow.postMessage({
-                tag: EMBED_SUB_MSG,
-                type: 'set',
-                srt: srtText,
-                lang: langLabel || ''
-            }, '*');
-            return true;
-        } catch (e) {
-            console.warn('SubSensei: 傳送字幕到 iframe 失敗', e);
-            return false;
-        }
+        let acked = false;
+        const ackHandler = (event) => {
+            const d = event && event.data;
+            if (d && typeof d === 'object' && d.tag === EMBED_SUB_MSG && d.type === 'ack') {
+                acked = true;
+            }
+        };
+        window.addEventListener('message', ackHandler);
+
+        const send = (attempt) => {
+            if (acked) return;
+            try {
+                frame.contentWindow.postMessage({
+                    tag: EMBED_SUB_MSG,
+                    type: 'set',
+                    srt: srtText,
+                    lang: langLabel || '',
+                    attempt: attempt
+                }, '*');
+            } catch (e) {
+                console.warn('SubSensei: 傳送字幕到 iframe 失敗', e);
+            }
+            if (attempt < 5) {
+                setTimeout(() => send(attempt + 1), 1200);
+            } else {
+                window.removeEventListener('message', ackHandler);
+            }
+        };
+        // 首次立即送出，之後靠逾時重送
+        send(1);
+        // 成功後清理監聽
+        setTimeout(() => window.removeEventListener('message', ackHandler), 8000);
+        return true;
     }
 
     // v1.2.8: 主頁面回應 iframe 的「索取字幕」請求。
@@ -4511,6 +4537,10 @@
             }
             if (d.type !== 'set' || typeof d.srt !== 'string' || !d.srt) return;
             received = true;
+            // v1.2.11: 立即回 ack，讓主頁面知道訊息已到達，停止重送
+            try {
+                window.parent.postMessage({ tag: EMBED_SUB_MSG, type: 'ack' }, '*');
+            } catch (e) {}
             try {
                 originalSubtitleText = d.srt;
                 ensureSubtitleElement();
@@ -5388,17 +5418,37 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
         // 未登入：全部走迅雷（或直接標 none）
         if (!pbAuthToken) {
+            // v1.2.11: 未登入時逐一同步查迅雷，60 張卡片 × (最多 3 次重試 × 800ms)
+            //   最壞要 144 秒，用戶會見到 badge 一直停在「偵測」。
+            //   改成有上限的併發（每次 6 個），大幅縮短總時間，
+            //   又不會一次打爆迅雷 API。
+            var UNLOGGED_CONCURRENCY = 6;
+            var pendingTasks = [];
             vids.forEach(function (v) {
                 (queue[v] || []).forEach(function (el) {
                     if (!document.body.contains(el)) return;
                     if (canUseXunlei(preferredLanguage)) {
-                        checkXunleiForBadge(v, el);
+                        pendingTasks.push({ v: v, el: el });
                     } else {
                         setBadge(el, 'none');
                         setBadgeCache(v, 'none', preferredLanguage);
                     }
                 });
             });
+
+            var cursor = 0;
+            var runNext = function () {
+                if (cursor >= pendingTasks.length) return;
+                var task = pendingTasks[cursor++];
+                try {
+                    checkXunleiForBadge(task.v, task.el, runNext);
+                } catch (e) {
+                    runNext();
+                }
+            };
+            for (var ci2 = 0; ci2 < Math.min(UNLOGGED_CONCURRENCY, pendingTasks.length); ci2++) {
+                runNext();
+            }
             return;
         }
 
@@ -5424,6 +5474,34 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         var anyFailed = false;
 
         var applyResults = function () {
+            var hits = Object.keys(found).length;
+            // v1.2.11: 完全沒有命中 → 先驗 token，避免整批白等迅雷重試
+            if (hits === 0 && vids.length > 0 && !anyFailed) {
+                probeTokenValidity(
+                    function () { applyResultsFinal(); },
+                    function () {
+                        // token 失效：清走失效憑證，全部先標「無」，
+                        // 並提示用戶重新登入（不再逐一打迅雷）。
+                        console.warn('SubSensei: PocketBase token 已失效，暫停徽章查詢');
+                        if (typeof clearStaleAuth === 'function') {
+                            try { clearStaleAuth(); } catch (e) {}
+                        }
+                        vids.forEach(function (v) {
+                            (queue[v] || []).forEach(function (el) {
+                                if (!document.body.contains(el)) return;
+                                setBadge(el, 'none');
+                                setBadgeCache(v, 'none', preferredLanguage);
+                            });
+                        });
+                        try { showToast(t('err.mustLogin') || '登入已失效，請重新登入', 5000); } catch (e) {}
+                    }
+                );
+                return;
+            }
+            applyResultsFinal();
+        };
+
+        var applyResultsFinal = function () {
             vids.forEach(function (v) {
                 var els = queue[v] || [];
                 var key = v.toLowerCase();
@@ -5452,6 +5530,33 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         var onChunkDone = function () {
             pending--;
             if (pending <= 0) applyResults();
+        };
+
+        // v1.2.11: 偵測「token 失效」。
+        //   PocketBase 對無效 token 會回 HTTP 200 + 空陣列（不是 401），
+        //   於是整批查詢都「成功但無結果」→ 全部 fallback 去迅雷
+        //   → 每個片號最多重試 3 次 × 800ms，60 個卡片就卡在「偵測」很久。
+        //   對策：若這批完全沒有命中，先用一個極寬鬆的查詢確認 token 是否仍有效：
+        //     · 有結果 → token 正常，真的無字幕（走原本 fallback）
+        //     · 仍回空 → token 失效，直接標記全批並提示重新登入（不再拖慢）
+        var probeTokenValidity = function (onValid, onInvalid) {
+            gmRequest({
+                method: 'GET',
+                url: PB_URL + '/api/collections/' + PB_SUBTITLES_COLLECTION + '/records?perPage=1&fields=id',
+                headers: { 'Authorization': pbAuthToken },
+                timeout: 8000,
+                onload: function (resp) {
+                    try {
+                        var data = JSON.parse(resp.responseText);
+                        var n = (data && typeof data.totalItems === 'number') ? data.totalItems
+                              : ((data && data.items) ? data.items.length : 0);
+                        if (resp.status >= 200 && resp.status < 300 && n > 0) onValid();
+                        else onInvalid();
+                    } catch (e) { onInvalid(); }
+                },
+                onerror: function () { onInvalid(); },
+                ontimeout: function () { onInvalid(); }
+            });
         };
 
         var fetchChunk = function (chunk) {
@@ -5786,12 +5891,15 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
     }
 
     /** Check Xunlei for badge */
-    function checkXunleiForBadge(vid, badge) {
+    function checkXunleiForBadge(vid, badge, onDone) {
         var attemptsLeft = XUNLEI_BADGE_RETRIES;
 
         function finish(status) {
             setBadge(badge, status);
             setBadgeCache(vid, status, preferredLanguage);
+            if (typeof onDone === 'function') {
+                try { onDone(); } catch (e) {}
+            }
         }
 
         function attempt() {
