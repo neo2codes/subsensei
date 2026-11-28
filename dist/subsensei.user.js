@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.12
+// @version      1.2.13
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.12  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.13  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.12';
+                return GM_info.script.version || '1.2.13';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.12';
+                return GM.info.script.version || '1.2.13';
             }
         } catch (e) {}
-        return '1.2.12';
+        return '1.2.13';
     })();
 
     'use strict';
@@ -4552,9 +4552,21 @@
             const d = event && event.data;
             if (!d || typeof d !== 'object' || d.tag !== EMBED_SUB_MSG) return;
             if (d.type === 'clear') {
+                // v1.2.13: 換片時主頁面會發 clear。
+                //   要一併重置 received 標記，否則之後主頁面發 request 時，
+                //   iframe 因為「已收過」而拒絕再索取字幕 → 新片沒有字幕。
                 subtitles = [];
                 originalSubtitleText = '';
                 setSubtitleText('');
+                received = false;
+                asks = 0;
+                // 重新開始索取循環（主頁面載入新片字幕后會回應）
+                setTimeout(ask, 300);
+                try { clearInterval(askTimer); } catch (e) {}
+                var retryAsk = setInterval(function () {
+                    ask();
+                    if (received || asks >= 20) clearInterval(retryAsk);
+                }, 1500);
                 return;
             }
             if (d.type !== 'set' || typeof d.srt !== 'string' || !d.srt) return;
@@ -6329,7 +6341,35 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
         // 網址變咗（換頁）→ 重新掃描徽章
         if (lastUrlForSpa !== location.href) {
+            var prevUrl = lastUrlForSpa;
             lastUrlForSpa = location.href;
+
+            // v1.2.13: 換片時必須清空字幕。
+            //   123av / missav 等係 SPA，由影片 A 導航去影片 B 時頁面唔會重載，
+            //   subtitles 陣列與 iframe 內的字幕元素都仍然係「影片 A」的內容。
+            //   結果：影片 B 第一次撳「擷取字幕」時，畫面顯示的仍是 A 的字幕
+            //   （用戶回報「第一次錯、再撳一次就正常」—— 第二次才被新字幕覆蓋）。
+            //   修法：網址變動且不是單純 #hash 變化時，清空字幕 + 通知 iframe 清空。
+            var prevNoHash = String(prevUrl || '').split('#')[0];
+            var nowNoHash = String(location.href || '').split('#')[0];
+            if (prevNoHash !== nowNoHash) {
+                try {
+                    subtitles = [];
+                    originalSubtitleText = '';
+                    try { setSubtitleText(''); } catch (e) {}
+                    // 通知播放器 frame 一併清空（123av 跨網域）
+                    if (IS_123AV) {
+                        var frame = document.querySelector('iframe.player__frame')
+                            || document.querySelector('.player iframe');
+                        if (frame && frame.contentWindow) {
+                            try {
+                                frame.contentWindow.postMessage({ tag: EMBED_SUB_MSG, type: 'clear' }, '*');
+                            } catch (e2) {}
+                        }
+                    }
+                } catch (e3) { console.debug('subtitle reset on nav failed', e3); }
+            }
+
             try {
                 // 新頁面的卡片全部未處理，清除標記後重新掃描
                 document.querySelectorAll('.ms-badge-processed').forEach(function (card) {

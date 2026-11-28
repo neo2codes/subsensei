@@ -381,3 +381,20 @@ Previous release. See git history for details.
      loaded silently.
 
   Verified: 8 look-alike codes are rejected, 5 real filenames still match.
+
+## [1.2.13] — 2026-11-29
+
+### Fixed
+
+- **First fetch showed the previously watched movie's subtitle.**
+  123av and missav are SPAs: navigating from movie A to movie B does not reload
+  the page. `spaSelfHeal()` updated `lastUrlForSpa` and rescanned badges, but it
+  never cleared `subtitles` / `originalSubtitleText` and never told the player
+  frame to clear. So after loading A's subtitle and switching to B, the frame
+  kept rendering A's cues; the newly fetched subtitle only replaced them on the
+  *second* fetch — exactly the reported "first fetch wrong, second correct".
+
+  On a real URL change (ignoring `#hash` only changes) the script now clears the
+  subtitle state and text, and on 123AV posts `{ type: 'clear' }` into the player
+  frame. The frame resets its `received` flag and restarts its request loop so
+  the new movie's subtitle can still be delivered.
