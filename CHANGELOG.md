@@ -357,3 +357,27 @@ Previous release. See git history for details.
   2. **Bounded concurrency when logged out** — the unauthenticated Xunlei path
      used to run strictly one at a time (worst case 144 s for 60 cards); it now
      runs at most 6 in parallel.
+
+## [1.2.12] — 2026-11-29
+
+### Fixed
+
+- **Xunlei fallback loaded subtitles from an unrelated movie.**
+  Reported with 123av / SNOS-367 at 03:22 showing a line that had nothing to do
+  with the video. The title has **no subtitle in PocketBase at all**, so the
+  script fell back to Xunlei, and the fallback result was wrong.
+
+  Two faults:
+
+  1. `isExactSubtitleMatch()` compared with `includes()`, so
+     `SNOS-3672` matched `SNOS-367`, `IPX-1000` matched `IPX-100`, and so on.
+     Matching now requires the code to be a complete token that equals the
+     target after normalisation.
+  2. `tryFetchFromXunlei()` auto-loaded the first result unconditionally.
+     It now needs a **high-confidence** match (new `isStrongCodeMatch()`, which
+     strips extensions, subtitle-language tags and bracketed tags first):
+     exactly one strong match auto-loads, several are offered as a list, and
+     weak-only matches are listed for the user to confirm instead of being
+     loaded silently.
+
+  Verified: 8 look-alike codes are rejected, 5 real filenames still match.

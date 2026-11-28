@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.11
+// @version      1.2.12
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.11  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.12  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.11';
+                return GM_info.script.version || '1.2.12';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.11';
+                return GM.info.script.version || '1.2.12';
             }
         } catch (e) {}
-        return '1.2.11';
+        return '1.2.12';
     })();
 
     'use strict';
@@ -4142,9 +4142,31 @@
                 );
 
                 if (relevantSubs.length > 0) {
-                    // Auto-load the first relevant result — API results are usually the same/very similar, no need for a pick-list
-                    showToast(t('fetch.xunleiLoading', { name: relevantSubs[0].extra_name || relevantSubs[0].name || t('badge.subtitle') }));
-                    await loadRemoteSubtitle(relevantSubs[0].url);
+                    // v1.2.12: 加一層「高信心」要求才自動載入。
+                    //   原本無條件載入第一家結果，實測會載入到別部片的字幕
+                    //   （用戶回報：SNOS-367 在 PB 冇字幕 → fallback 迅雷
+                    //      → 自動載入了一個片號相近但不同的字幕）。
+                    //   現在：片號必須「完全等於」才自動載入，
+                    //   否則列出候選讓用戶自己確認。
+                    var strong = relevantSubs.filter(function (item) {
+                        return isStrongCodeMatch(item, videoId);
+                    });
+
+                    if (strong.length === 1) {
+                        showToast(t('fetch.xunleiLoading', {
+                            name: strong[0].extra_name || strong[0].name || t('badge.subtitle')
+                        }));
+                        await loadRemoteSubtitle(strong[0].url);
+                        return;
+                    }
+                    if (strong.length > 1) {
+                        // 多個同樣精確的版本 → 讓用戶選
+                        showSubtitleList(strong);
+                        return;
+                    }
+                    // 只有「弱」匹配 → 不自動載入，列出讓用戶自行判斷
+                    console.warn('SubSensei: 迅雷只回傳弱匹配結果，改為列出讓用戶確認');
+                    showSubtitleList(relevantSubs);
                     return;
                 }
             }
@@ -4707,15 +4729,42 @@
         });
     }
 
-    /** Exact match filter for subtitle search results */
+    /** Exact match filter for subtitle search results
+     *  v1.2.12: 原本用 `includes()` 做子字串比對，會造成嚴重誤配：
+     *    - 查 SNOS-367   → 迅雷回 SNOS-3672 → "SNOS3672".includes("SNOS367") = true
+     *                      結果載入別部片的字幕（用戶回報「字幕同畫面完全無關」）
+     *    - 查 IPX-100    → 匹配到 IPX-1000
+     *    - 查 MIDE-123   → 匹配到 MIDE-1234
+     *  改成「片號必須是完整 token」：前後不可緊接字母／數字。
+     */
     function isExactSubtitleMatch(item, videoID) {
-        const name = (item.name || '').toUpperCase().replace(/[^A-Z0-9-]/g, '');
-        const extra = (item.extra_name || '').toUpperCase().replace(/[^A-Z0-9-]/g, '');
-        const vidNorm = videoID.toUpperCase().replace(/-/g, '');
-        const nameNorm = name.replace(/-/g, '');
-        const extraNorm = extra.replace(/-/g, '');
-        return name.includes(videoID.toUpperCase()) || extra.includes(videoID.toUpperCase())
-            || nameNorm.includes(vidNorm) || extraNorm.includes(vidNorm);
+        if (!videoID) return false;
+
+        // 把各式寫法正規化成「字母-數字」形式再比對（去掉所有分隔符）
+        var target = String(videoID).toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!target) return false;
+
+        var candidates = [item.name || '', item.extra_name || ''];
+        for (var ci = 0; ci < candidates.length; ci++) {
+            var raw = String(candidates[ci]);
+            if (!raw) continue;
+            // 在原始字串中找出所有「片號樣式」的 token，再正規化比較。
+            // 這樣 "SNOS-3672" 會被抽成 "SNOS3672"，與 "SNOS367" 不相等。
+            var re = /([A-Za-z0-9]{2,12}[-_ ]?[A-Za-z0-9]{0,12})/g;
+            var m;
+            while ((m = re.exec(raw)) !== null) {
+                var token = m[1].toUpperCase().replace(/[^A-Z0-9]/g, '');
+                if (token && token === target) return true;
+            }
+            // 額外容許「片號後面直接接中文／空白」的常見檔名（例如 SNOS-367 中字.srt）
+            var boundary = new RegExp(
+                '(^|[^A-Za-z0-9])' +
+                target.split('').join('[-_ ]?') +
+                '($|[^0-9])'
+            );
+            if (boundary.test(raw.toUpperCase())) return true;
+        }
+        return false;
     }
 
     /** Displays list of found subtitles. */
@@ -4829,6 +4878,31 @@
         clearSubtitleTrack();
         setSubtitleText('');
         showToast(t('status.cleared'), 1500);
+    }
+
+    /** v1.2.12: 「高信心」片號比對 —— 只在候選的片號與目標「完全相等」時回 true。
+     *  比 isExactSubtitleMatch 更嚴格：要求 token 本身就是完整片號，
+     *  不容許任何前後附加的字母數字。
+     *  用途：迅雷 fallback 只有高信心匹配才自動載入，否則讓用戶確認。 */
+    function isStrongCodeMatch(item, videoID) {
+        if (!videoID) return false;
+        var target = String(videoID).toUpperCase().replace(/[^A-Z0-9]/g, '');
+        if (!target) return false;
+        var fields = [item.name || '', item.extra_name || ''];
+        for (var i = 0; i < fields.length; i++) {
+            var raw = String(fields[i]);
+            if (!raw) continue;
+            // 先去掉常見後綴詞，再抽 token
+            var cleaned = raw
+                .replace(/\.(srt|ass|ssa|vtt|zip|mp4)$/i, ' ')
+                .replace(/中文字幕|中文|字幕|繁體|繁体|简体|简中|繁中|chinese|cht|chs|sub|subs/gi, ' ')
+                .replace(/\[[^\]]*\]|\([^)]*\)|【[^】]*】/g, ' ');
+            var tokens = cleaned.toUpperCase().match(/[A-Z0-9]+(?:[-_][A-Z0-9]+)*/g) || [];
+            for (var j = 0; j < tokens.length; j++) {
+                if (tokens[j].replace(/[^A-Z0-9]/g, '') === target) return true;
+            }
+        }
+        return false;
     }
 
     /** Extracts video ID from URL. */
