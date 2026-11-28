@@ -398,3 +398,16 @@ Previous release. See git history for details.
   subtitle state and text, and on 123AV posts `{ type: 'clear' }` into the player
   frame. The frame resets its `received` flag and restarts its request loop so
   the new movie's subtitle can still be delivered.
+
+## [1.2.14] — 2026-11-29
+
+### Fixed
+
+- **123AV toasts appeared in the video's bottom-right corner instead of the
+  page's.** The page and the cross-origin player frame (`sadie-shop.site`) each
+  run their own copy of the script and each builds its own toast container, so
+  a message raised inside the frame rendered against the iframe.
+  `showToast()` inside the frame now forwards the message to the page, which
+  renders it in the window corner. The page registers the relay *before*
+  initialisation so early messages are not missed, and a
+  `__subsenseiEmbedToastBound` guard prevents double registration.

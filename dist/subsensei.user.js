@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.13
+// @version      1.2.14
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.13  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.14  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.13';
+                return GM_info.script.version || '1.2.14';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.13';
+                return GM.info.script.version || '1.2.14';
             }
         } catch (e) {}
-        return '1.2.13';
+        return '1.2.14';
     })();
 
     'use strict';
@@ -4441,11 +4441,13 @@
 
     /** v1.2.4: 主頁面接收 embed frame 的快捷鍵提示，顯示成 toast。 */
     function setupEmbedKeyToasts() {
+        if (window.__subsenseiEmbedToastBound) return;
+        window.__subsenseiEmbedToastBound = true;
         const handler = (event) => {
             const d = event && event.data;
             if (!d || typeof d !== 'object') return;
             if (d.tag === EMBED_KEY_MSG) {
-                if (typeof d.text === 'string' && d.text) showToast(d.text, 800);
+                if (typeof d.text === 'string' && d.text) showToast(d.text, 1200);
             }
         };
         window.addEventListener('message', handler);
@@ -6113,6 +6115,16 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
     /** Displays a toast message — stacked so newer ones don't cover older ones. */
     function showToast(message, duration = 3000) {
+        // v1.2.14: 123AV 的 embed frame 不應自行顯示 toast。
+        //   原因是 toast 會貼在「iframe 的右下角」（即影片右下角），
+        //   而用戶期望它出現在「網頁的右下角」。
+        //   所以 embed frame 把訊息 postMessage 給主頁面，由主頁面顯示。
+        if (IS_123AV_EMBED) {
+            try {
+                window.parent.postMessage({ tag: EMBED_KEY_MSG, text: String(message || '') }, '*');
+                return;
+            } catch (e) {}
+        }
         // Create a shared container for all toasts (so they stack upward, not overlap)
         let container = document.getElementById('missav-toast-container');
         if (!container) {
@@ -6220,6 +6232,9 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         setupShortcuts();          // Setup keyboard listeners
         setupSameOriginFrameShortcuts();  // v1.2.9: 同源 iframe 內也要有快捷鍵
         // v1.2.4: 123AV 快捷鍵喺 iframe 內處理，經 postMessage 通知主頁面顯示提示
+        //   v1.2.14: 這個轉發 listener 也要接收 iframe 轉來的所有 toast
+        //   （例如「播放器初始化完成」），因為 iframe 內不應自行顯示 toast
+        //   —— 否則會貼在影片右下角而不是網頁右下角。
         if (IS_123AV) {
             setupEmbedKeyToasts();
             setupEmbedSubtitleResponder();   // v1.2.8: 回應 iframe 的字幕索取請求
@@ -6234,6 +6249,23 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
     // Use MutationObserver or fallback timer to start initialization
     let initStarted = false;
+
+    // v1.2.14: 123AV 主頁面盡早註冊 iframe 的 toast 轉發。
+    //   iframe 內的 {@link showToast} 會把訊息 postMessage 到這裡，
+    //   由主頁面在「網頁右下角」顯示（而不是貼在影片右下角）。
+    //   必須在初始化之前註冊，否則 iframe 較早發出的
+    //   「播放器初始化完成」等訊息會收不到。
+    if (IS_123AV && !IS_123AV_EMBED) {
+        window.__subsenseiEmbedToastBound = true;
+        window.addEventListener('message', function (event) {
+            const d = event && event.data;
+            if (!d || typeof d !== 'object' || d.tag !== EMBED_KEY_MSG) return;
+            if (typeof d.text === 'string' && d.text) {
+                try { showToast(d.text, 1200); } catch (e) {}
+            }
+        });
+    }
+
     // v1.2.0: 修復 —— 原本 observer.observe(document.documentElement || document.body)。
     //   但 script 有機會喺 <html> 之前就執行（實測 123av 會觸發），
     //   兩者皆 null → observe() 拋 "parameter 1 is not of type 'Node'"，
