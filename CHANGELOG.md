@@ -308,3 +308,26 @@ Previous release. See git history for details.
   the page tries its own `<video>` first and then each same-origin frame, and
   `setupSameOriginFrameShortcuts()` also binds keydown/keyup directly inside
   same-origin frames.
+
+## [1.2.10] — 2026-11-28
+
+### Fixed (Javrate)
+
+- **Right-hand "推薦影片" cards were marked processed but never got a badge.**
+  v1.2.9 added `.right-side-movies .right-movie-card` to the card selector, yet
+  no badge appeared. `parseVideoIDFromCard()` resolved the code like this:
+
+  ```js
+  var jrCard = link.closest('.mg-card')
+            || link.closest('.mgn-item')
+            || link.closest('.mg-item');
+  return javrateCodeFromCard(jrCard);
+  ```
+
+  The sidebar card's class is `.right-movie-card`, so all three `closest()` calls
+  returned `null`, `javrateCodeFromCard(null)` returned `''`, and the card was
+  skipped. `.right-movie-card` is now part of the chain, with a fallback to the
+  link element itself.
+
+  Verified in the real Tampermonkey install: `sideCards: 16 / sideBadges: 16`
+  (was 0), `allBadges: 42` (was 26).
