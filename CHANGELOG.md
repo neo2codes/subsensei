@@ -411,3 +411,21 @@ Previous release. See git history for details.
   renders it in the window corner. The page registers the relay *before*
   initialisation so early messages are not missed, and a
   `__subsenseiEmbedToastBound` guard prevents double registration.
+
+## [1.2.15] — 2026-11-29
+
+### Fixed
+
+- **123AV never auto-fetched subtitles.** `autoTryFetch()` was only called from
+  `bindVideoElement()`, but the 123av page has no `<video>` of its own — the
+  player lives in the cross-origin `sadie-shop.site` frame — so that function
+  never ran on the page and auto-fetch was never triggered. Entering a movie
+  page therefore required pressing "fetch subtitle" manually.
+
+  Auto-fetch is now triggered from two page-side places:
+  1. at the end of `initializeScript()` on 123AV (1.2 s delay);
+  2. in `spaSelfHeal()` after an SPA navigation clears the old subtitle
+     (1.5 s delay), so switching movies also auto-loads.
+
+  `autoTryFetch()` already guards every case: not logged in (silent), quota
+  exhausted (notice), and page changed before the timer fires (cancelled).

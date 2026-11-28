@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.14
+// @version      1.2.15
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.14  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.2.15  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -93,13 +93,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.14';
+                return GM_info.script.version || '1.2.15';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.14';
+                return GM.info.script.version || '1.2.15';
             }
         } catch (e) {}
-        return '1.2.14';
+        return '1.2.15';
     })();
 
     'use strict';
@@ -6241,6 +6241,26 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         }
         initPlayer();              // Connect to the video element
         initListPageBadges();      // List page subtitle badges
+
+        // ============================================================
+        // v1.2.15: 123AV 自動擷取字幕
+        // ------------------------------------------------------------
+        // 原本 autoTryFetch() 只在 bindVideoElement() 內觸發。
+        // 但 123av 的主頁面完全沒有 <video>（播放器在跨網域 iframe 內），
+        // bindVideoElement() 永遠不會在主頁面執行，
+        // 於是 autoTryFetch() 永遠不會跑 —— 進入影片頁也不會自動載入字幕。
+        // 修法：主頁面在初始化完成後，自己主動觸發一次自動擷取。
+        //   autoTryFetch() 內部已有「未登入／配額用完就靜默」的保護。
+        // ============================================================
+        if (IS_123AV && !IS_123AV_EMBED) {
+            const navId = getCurrentVideoID();
+            if (navId) {
+                setTimeout(() => {
+                    try { autoTryFetch(navId); } catch (e) { console.warn('123av autoTryFetch failed', e); }
+                }, 1200);
+            }
+        }
+
         console.log("Missav Script: Initialization complete.");
 
         // v1.5.40: 延遲 3 秒後靜默補領 Founder（付款後 webhook 未能對上的情況）
@@ -6400,6 +6420,17 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                         }
                     }
                 } catch (e3) { console.debug('subtitle reset on nav failed', e3); }
+
+                // v1.2.15: 123AV SPA 換片後，也要為新片自動擷取字幕。
+                //   否則只有第一次進入頁面時會自動載入，之後換片都要手動撳。
+                if (IS_123AV && !IS_123AV_EMBED) {
+                    setTimeout(function () {
+                        try {
+                            var navId2 = getCurrentVideoID();
+                            if (navId2) autoTryFetch(navId2);
+                        } catch (e4) { console.debug('123av autoTryFetch on nav failed', e4); }
+                    }, 1500);
+                }
             }
 
             try {
