@@ -429,3 +429,28 @@ Previous release. See git history for details.
 
   `autoTryFetch()` already guards every case: not logged in (silent), quota
   exhausted (notice), and page changed before the timer fires (cancelled).
+
+## [1.3.0] — 2026-11-29
+
+### Added
+
+- **Site adapter skeleton.** v1.2.0–v1.2.15 fixed over 20 bugs, almost all of
+  the same shape: per-site differences (selectors, code parsing, badge mount
+  points) were spread across **54 separate `if (IS_XXX)` checks** in the file, so
+  fixing one site's structure repeatedly missed another's.
+
+  `SITE_ADAPTERS` now describes each site in one object:
+
+  ```js
+  { name, match(host), isEmbedHost(host), cardSelector,
+    badgeHost(card), codeFromCard(card),
+    parseIdFromPath(path), parseIdFromPage(), features }
+  ```
+
+  Feature flags (`hasLocalVideo`, `crossFrameSubtitle`, `sameOriginFrames`,
+  `autoFetchOnInit`, `uiOnTopFrameOnly`, `shortcutsInFrame`) are meant to replace
+  the scattered checks once the migration is complete.
+
+  This release **adds the skeleton only and changes no behaviour**, so it can be
+  reverted safely. Adapters are migrated one site at a time, each followed by the
+  eight-page regression run.

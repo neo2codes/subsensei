@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.2.15
+// @version      1.3.0
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.2.15  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.3.0  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -87,19 +87,167 @@
     //   只有頂層 window（window.top === window.self）才建面板／浮動波。
     const IS_JAVRATE_PLAYER = IS_JAVRATE && (window.top !== window.self);
 
+    // ============================================================
+    // v1.3.0: 站點轉接器（Site Adapters）
+    // ------------------------------------------------------------
+    // 目的：把每站的差異集中在**一個物件**，而不是散落在全份 script 的
+    //       54 個 `if (IS_XXX)` 判斷點（那正是 v1.2.0–v1.2.15 各種 bug 的來源）。
+    //
+    // 每個 adapter 描述：
+    //   · match        — 哪些 hostname 屬於此站
+    //   · isEmbedHost  — 這是本站的播放器 frame 嗎（非頂層 / 跨網域）
+    //   · cardSelector — 列表頁卡片的 CSS 選擇器
+    //   · badgeHost    — 由卡片找出掛 badge 的容器
+    //   · codeFromCard — 由卡片元素取得片號
+    //   · parseIdFromPath — 由網址取得片號
+    //   · parseIdFromPage — 由頁面內容取得片號（網址無片號時）
+    //   · features     — 能力旗標（見下）
+    //
+    // features 旗標（取代散落的判斷）：
+    //   hasLocalVideo     主頁面自己有沒有 <video>
+    //   crossFrameSubtitle 字幕需經 postMessage 送到跨網域 iframe
+    //   sameOriginFrames  播放器是同源 iframe（可直接操作 <video>）
+    //   autoFetchOnInit   初始化後主動觸發自動擷取
+    //   uiOnTopFrameOnly  只有頂層 window 才建面板／浮動波
+    //   shortcutsInFrame  快捷鍵需在 iframe 內自行監聽
+    // ============================================================
+    const DEFAULT_FEATURES = {
+        hasLocalVideo: true,
+        crossFrameSubtitle: false,
+        sameOriginFrames: false,
+        autoFetchOnInit: false,
+        uiOnTopFrameOnly: false,
+        shortcutsInFrame: false
+    };
+
+    const SITE_ADAPTERS = {
+        // ── MISSAV 家族（5 個域名）─────────────────────────────
+        missav: {
+            name: 'missav',
+            match: (h) => /(^|\.)missav(123)?\.(com|ws|ai|live)$/i.test(h) || /^missav\./i.test(h),
+            isEmbedHost: () => false,
+            cardSelector: '.card, .aspect-w-16, a[x-show*="item.dvd_id"]',
+            badgeHost: (card) => card.querySelector('.card-img-top'),
+            codeFromCard: null,        // 沿用通用的 parseVideoIDFromCard
+            parseIdFromPath: null,
+            parseIdFromPage: null,
+            features: {}
+        },
+
+        // ── JABLE 家族（jable.tv + fs1.app）─────────────────────
+        jable: {
+            name: 'jable',
+            match: (h) => /(^|\.)(jable\.tv|fs1\.app)$/i.test(h),
+            isEmbedHost: () => false,
+            cardSelector: '.video-img-box',
+            badgeHost: (card) => card.querySelector('.img-box') || card,
+            codeFromCard: null,
+            parseIdFromPath: null,
+            parseIdFromPage: null,
+            features: {}
+        },
+
+        // ── AV01 家族（av01.media + av01.tv）───────────────────
+        av01: {
+            name: 'av01',
+            match: (h) => /(^|\.)av01\.(media|tv)$/i.test(h),
+            isEmbedHost: () => false,
+            cardSelector: '.group',
+            badgeHost: (card) => card.querySelector('.aspect-video-av01-cover')
+                || (card.querySelector('img') && card.querySelector('img').parentElement)
+                || card,
+            codeFromCard: null,
+            parseIdFromPath: null,
+            parseIdFromPage: null,
+            features: {}
+        },
+
+        // ── 123AV（含跨網域播放器 sadie-shop.site）─────────────
+        '123av': {
+            name: '123av',
+            match: (h) => /(^|\.)123av\.com$/i.test(h),
+            isEmbedHost: (h) => /(^|\.)sadie-shop\.site$/i.test(h),
+            // 兩套結構：列表 .grid > .card、片頁右欄 aside.watch-side .vside
+            cardSelector: '.grid > .card, aside.watch-side .vside',
+            badgeHost: (card) => {
+                if (card.matches('.vside')) return card.querySelector('.vside__thumb') || card;
+                return card.querySelector('.card__poster')
+                    || card.querySelector('.card__cover') || card;
+            },
+            codeFromCard: null,        // 沿用 parse123avVideoId（由 href 路徑解析）
+            parseIdFromPath: (path) => parse123avVideoId(path),
+            parseIdFromPage: null,
+            features: {
+                hasLocalVideo: false,          // 主頁面冇 <video>
+                crossFrameSubtitle: true,      // 字幕走 postMessage
+                autoFetchOnInit: true,         // 主頁面自己觸發自動擷取
+                shortcutsInFrame: true         // 快捷鍵在 embed frame 內
+            }
+        },
+
+        // ── JAVRATE（同源播放器 /player/v2）────────────────────
+        javrate: {
+            name: 'javrate',
+            match: (h) => /(^|\.)javrate\.com$/i.test(h),
+            isEmbedHost: () => false,       // 用 window.top 判斷頂層
+            // 三套結構：.mg-item.mg-card、.mgn-item、.right-movie-card
+            cardSelector: '.mg-item.mg-card, .mgn-item, .right-side-movies .right-movie-card',
+            badgeHost: (card) => {
+                if (card.matches('.right-movie-card')) return card;
+                return card.querySelector('.mg-picture')
+                    || card.querySelector('.mgn-picture')
+                    || card.querySelector('.mg-box, .mgn-box')
+                    || card;
+            },
+            codeFromCard: (card) => javrateCodeFromCard(card),
+            parseIdFromPath: null,
+            parseIdFromPage: () => getJavrateVideoID(),
+            features: {
+                hasLocalVideo: false,          // <video> 在同源 iframe 內
+                sameOriginFrames: true,
+                uiOnTopFrameOnly: true,        // 只有頂層才建 UI
+                shortcutsInFrame: true
+            }
+        }
+    };
+
+    /** 取得目前頁面對應的 adapter（找不到就回 null）。 */
+    function getSiteAdapter() {
+        for (var key in SITE_ADAPTERS) {
+            if (!Object.prototype.hasOwnProperty.call(SITE_ADAPTERS, key)) continue;
+            var ad = SITE_ADAPTERS[key];
+            try { if (ad.match(HOST)) return ad; } catch (e) {}
+        }
+        return null;
+    }
+
+    /** 目前頁面的 adapter（只計算一次）。 */
+    const SITE = getSiteAdapter();
+    const SITE_FEATURES = Object.assign({}, DEFAULT_FEATURES, (SITE && SITE.features) || {});
+
+    /** 這是本站的播放器 frame 嗎？ */
+    function isEmbedHostPage() {
+        if (SITE && SITE.isEmbedHost) {
+            try { if (SITE.isEmbedHost(HOST)) return true; } catch (e) {}
+            return false;
+        }
+        // 未知站點：非頂層就當作 embed frame（安全預設）
+        return window.top !== window.self;
+    }
+
     // v1.5.63: 版本號（優先讀 Tampermonkey 的 @version，fallback 硬編碼）
     //   顯示在面板頂部，方便用戶回報時講清楚用邊個版本。
     //   ⚠️ 發新版本時記得同步改下面的 fallback 字串。
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.2.15';
+                return GM_info.script.version || '1.3.0';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.2.15';
+                return GM.info.script.version || '1.3.0';
             }
         } catch (e) {}
-        return '1.2.15';
+        return '1.3.0';
     })();
 
     'use strict';
