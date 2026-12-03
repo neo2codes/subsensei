@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.3.0
+// @version      1.3.11
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.3.0  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.3.11  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -235,19 +235,57 @@
         return window.top !== window.self;
     }
 
+    // ============================================================
+    // v1.3.4: 由 features 旗標推導出的統一判斷（取代散落的 if (IS_XXX)）
+    // ============================================================
+
+    /** 目前是否為頂層 window（不是任何 iframe）。 */
+    const IS_TOP_WINDOW = (function () {
+        try { return window.top === window.self; } catch (e) { return true; }
+    })();
+
+    /** 目前這一份 script 是否在「播放器 frame」內。
+     *  - 123AV：跨網域 embed 主機（sadie-shop.site）
+     *  - Javrate：任何 iframe（含 /player/v2 與廣告）
+     *  - 其他站：非頂層就當作 frame
+     */
+    const IS_PLAYER_FRAME = (function () {
+        if (isEmbedHostPage()) return true;
+        if (SITE_FEATURES.uiOnTopFrameOnly && !IS_TOP_WINDOW) return true;
+        return false;
+    })();
+
+    /** 這一份 script 應該建立面板／浮動波嗎？
+     *  - 播放器 frame 內一律不建
+     *  - uiOnTopFrameOnly 的站（Javrate）只有頂層才建
+     */
+    const SHOULD_BUILD_UI = !IS_PLAYER_FRAME && IS_TOP_WINDOW;
+
+    /** 這一份 script 應該做列表頁 badge 掃描嗎？ */
+    const SHOULD_SCAN_BADGES = !IS_PLAYER_FRAME;
+
+    /** 這一份 script 應該做字幕自動擷取嗎？ */
+    const SHOULD_AUTO_FETCH = !IS_PLAYER_FRAME;
+
+    /** 字幕需要跨 frame 傳遞嗎（123AV 跨網域 iframe）。 */
+    const NEEDS_CROSS_FRAME_SUBTITLE = !!SITE_FEATURES.crossFrameSubtitle && !isEmbedHostPage();
+
+    /** 這一份 script 應該自己監聽快捷鍵嗎？ */
+    const SHOULD_BIND_SHORTCUTS = !IS_PLAYER_FRAME || !!SITE_FEATURES.shortcutsInFrame;
+
     // v1.5.63: 版本號（優先讀 Tampermonkey 的 @version，fallback 硬編碼）
     //   顯示在面板頂部，方便用戶回報時講清楚用邊個版本。
     //   ⚠️ 發新版本時記得同步改下面的 fallback 字串。
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.3.0';
+                return GM_info.script.version || '1.3.11';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.3.0';
+                return GM.info.script.version || '1.3.11';
             }
         } catch (e) {}
-        return '1.3.0';
+        return '1.3.11';
     })();
 
     'use strict';
@@ -1928,10 +1966,22 @@
                 },
                 onerror: (error) => {
                     if (userOnerror) userOnerror(error);
+                    // v1.3.9: 同上 —— 呼叫方已有 onerror 就自行處理，避免未捕獲的 rejection。
+                    if (userOnerror) {
+                        resolve({ status: 0, statusText: 'error', responseText: '', failed: true });
+                        return;
+                    }
                     reject(error instanceof Error ? error : new Error(t('err.network')));
                 },
                 ontimeout: () => {
                     if (userOntimeout) userOntimeout();
+                    // v1.3.9: 若有提供 ontimeout 回調，代表呼叫方已自行處理逾時，
+                    //   我們不要再 reject —— 否則會產生「Uncaught (in promise)
+                    //   請求超時」的紅色錯誤（Console 洗版，用戶誤以為 script 壞）。
+                    if (userOntimeout) {
+                        resolve({ status: 0, statusText: 'timeout', responseText: '', timedOut: true });
+                        return;
+                    }
                     reject(new Error(t('err.timeout', { seconds: timeoutSeconds || '' })));
                 }
             };
@@ -2511,7 +2561,7 @@
         // v1.2.0: 123AV 的 embed frame 唔應該自動擷取 —— 佢個網址冇番號，
         //   自動擷取只會浪費配額。字幕應由用戶喺該 frame 內自行載入
         //   （面板的「本地字幕」或「擷取」按鈕）。
-        const autoId = IS_123AV_EMBED ? '' : getCurrentVideoID();
+        const autoId = IS_PLAYER_FRAME ? '' : getCurrentVideoID();
         if (autoId) {
             setTimeout(() => autoTryFetch(autoId), 800);
         }
@@ -4308,13 +4358,28 @@
                         return;
                     }
                     if (strong.length > 1) {
-                        // 多個同樣精確的版本 → 讓用戶選
-                        showSubtitleList(strong);
+                        // v1.3.11: 用戶反饋 —— 迅雷列表對用戶冇用（通常只得一個正確答案），
+                        //   彈列表只係多一步無謂操作。改成永遠自動揀最好一個。
+                        //   排序優先：
+                        //     1. 檔名最像「純片號」的（最短）
+                        //     2. 有 extra_name 的優先（通常帶字幕語言描述）
+                        var best = strong.slice().sort(function (a, b) {
+                            var an = String(a.name || a.extra_name || '');
+                            var bn = String(b.name || b.extra_name || '');
+                            return an.length - bn.length;
+                        })[0];
+                        showToast(t('fetch.xunleiLoading', {
+                            name: best.extra_name || best.name || t('badge.subtitle')
+                        }));
+                        await loadRemoteSubtitle(best.url);
                         return;
                     }
-                    // 只有「弱」匹配 → 不自動載入，列出讓用戶自行判斷
-                    console.warn('SubSensei: 迅雷只回傳弱匹配結果，改為列出讓用戶確認');
-                    showSubtitleList(relevantSubs);
+                    // v1.3.11: 只有「弱」匹配時也不再彈列表。
+                    //   用戶反饋：列表對用戶冇用，而且誤選會載入別部片的字幕。
+                    //   改為明確提示「找到相近但片號不符的字幕，已略過」。
+                    console.warn('SubSensei: 迅雷只回傳弱匹配（片號不完全相符），已略過',
+                        relevantSubs.map(function (x) { return x.name || x.extra_name; }));
+                    showToast(t('fetch.xunleiNotFound', {videoId: videoId}), 4000);
                     return;
                 }
             }
@@ -4619,7 +4684,8 @@
      *   對策：送出後若 1.2 秒內未收到 iframe 的 ack，就再送一次，最多 5 次。
      */
     function pushSubtitleToEmbed(srtText, langLabel) {
-        if (!IS_123AV || !srtText) return false;
+        // v1.3.4: 改用 NEEDS_CROSS_FRAME_SUBTITLE（跨網域字幕站的通用旗標）
+        if (!NEEDS_CROSS_FRAME_SUBTITLE || !srtText) return false;
         const frame = document.querySelector('iframe.player__frame')
             || document.querySelector('.player iframe');
         if (!frame || !frame.contentWindow) {
@@ -4746,7 +4812,8 @@
      *  焦點在播放器內時，按鍵事件只會送到 iframe 的 document，
      *  主頁面的 listener 收不到。同源可以直接 addEventListener。 */
     function setupSameOriginFrameShortcuts() {
-        if (!IS_JAVRATE) return;
+        // v1.3.4: 改用 sameOriginFrames 旗標
+        if (!SITE_FEATURES.sameOriginFrames) return;
         const attach = () => {
             document.querySelectorAll('iframe').forEach((f) => {
                 let doc = null;
@@ -5067,6 +5134,63 @@
         return false;
     }
 
+    /** v1.3.5: 片號正規化 —— 把各種站點的寫法統一成 PocketBase 的 key 格式。
+     *
+     *  問題（av01 / jable 實測）：
+     *    mngs00089-ltx   → 舊 parser 得 MNGS00089-LTX  ✗
+     *    adn00812-lada   → 舊 parser 得 ADN00812-LADA  ✗
+     *    dsod00112-lada  → 舊 parser 得 DSOD00112-LADA ✗
+     *  但 PocketBase 存的是 mngs-089 / adn-812 / dsod-112，於是查不到，
+     *  全部 fallback 迅雷 → badge 顯示「補充」而非「字幕」。
+     *
+     *  規則：
+     *    1. 剝走版本／語言後綴（-lada / -ltx / -uncensored-leaked …）
+     *    2. 把「字母 + 補零數字」的數字去掉前導 0（00089 → 89）
+     *    3. 統一大寫、字母與數字之間用單一連字號
+     */
+    var CODE_SUFFIX_RE = /-(?:uncensored|decensored|censored|reduced|mosaic|leaked|leak|lada|ltx|hd|fhd|4k|sd|sub|subbed|chinese-subtitle|english-subtitle|ch|en|zh|ja)$/i;
+
+    function normalizeVideoCode(raw) {
+        if (!raw) return '';
+        var s = String(raw).toLowerCase().trim();
+
+        // 1) 剝走重複的版本／語言後綴
+        for (var guard = 0; guard < 4; guard++) {
+            var next = s.replace(CODE_SUFFIX_RE, '');
+            if (next === s || !next) break;
+            s = next;
+        }
+
+        // 2) 保留下劃線格式（h_066x1002 這類），其餘換成連字號
+        if (/^h_/.test(s)) return s.toUpperCase();
+
+        // 3) 純數字開頭的廠牌碼（1pondo-111426_001 / 10musume-…）原樣返回
+        if (/^\d{1,2}[a-z]{2,}/.test(s) && /_/.test(s)) return s;
+
+        // 4) 拆成「字母」+「數字」+（可選）尾字母
+        var m = s.match(/^([a-z]+)[-_]?(\d+)([a-z]{1,3})?$/);
+        if (m) {
+            var letters = m[1].toUpperCase();
+            var digits = m[2];
+            var tail = m[3] ? m[3].toUpperCase() : '';
+            // v1.3.5: 補零規則 —— PocketBase 的既有 key 是「3 位補零」
+            //   （abw-018 / idpc-039 / mngs-089），所以：
+            //     · 3 位或以下 → 用 3 位補零（89 → 089）
+            //     · 4-5 位且全是補零 → 去前導 0（00089 → 089 已在上面處理）
+            //   實測 av01/jable 用 mngs00089-ltx 這種 5 位補零寫法，
+            //   而 PB 存的是 mngs-089，兩者必須對齊。
+            if (digits.length > 3 && digits[0] === '0') {
+                digits = digits.replace(/^0+(?=\d)/, '');
+                if (digits.length < 3) digits = digits.padStart(3, '0');
+            } else if (digits.length < 3) {
+                digits = digits.padStart(3, '0');
+            }
+            return letters + '-' + digits + tail;
+        }
+
+        return s.toUpperCase();
+    }
+
     /** Extracts video ID from URL. */
     function getCurrentVideoID() {
         try {
@@ -5237,22 +5361,41 @@
             //   · 字母數由 2-6 放寬到 2-10（PARATHD-4322 / MURIKURI-010）
             //   · 容許尾隨 -數字 後綴（GOKU-044-2 / DV-1292-3）
             // 實測 PB 內 27,848 條標準格式，覆蓋率 99.90%（原本 97.1%）
-            let idMatch = lastSegment.match(/^([a-zA-Z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)/i);
-            if (idMatch) return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`;
+            // v1.3.3: 再加「尾隨字母」（SAN-513Z / ABC-123X）與單字母廠牌（C-2530）。
+            //   原本不涵蓋尾隨字母 → san-513z 被截成 SAN-513 → 查錯片號。
+            // v1.3.5: 先試正規化（處理 av01/jable 的 mngs00089-ltx 這類補零寫法）
+            if (/^[a-z]+[-_]?\d+[a-z]{0,3}(?:[-_].*)?$/i.test(lastSegment)) {
+                var normId = normalizeVideoCode(lastSegment);
+                if (normId && /^[A-Z]+-\d+[A-Z]{0,3}$/.test(normId)) {
+                    return normId;
+                }
+            }
+            const STD_RE = /^([a-zA-Z]{1,10})[-_]?(\d{2,8}(?:[-_]\d+)?)([a-zA-Z]{1,3})?(?:[-_].*)?$/i;
+            let idMatch = lastSegment.match(STD_RE);
+            if (idMatch) {
+                return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`
+                    + (idMatch[3] ? idMatch[3].toUpperCase() : '');
+            }
 
             // Check second to last segment (e.g., /videos/abc-123/play)
             if (segments.length >= 2) {
                 const secondLastSegment = segments[segments.length - 2];
-                idMatch = secondLastSegment.match(/^([a-zA-Z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)/i);
-                if (idMatch) return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`;
+                idMatch = secondLastSegment.match(STD_RE);
+                if (idMatch) {
+                    return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`
+                        + (idMatch[3] ? idMatch[3].toUpperCase() : '');
+                }
             }
 
             // Fallback: Return last segment if it contains a hyphen and is long enough (might be an ID like fc2-ppv-xxx)
             if(lastSegment.includes('-') && lastSegment.length > 3) return lastSegment.toUpperCase();
 
             // Final fallback: Check entire path for the pattern
-            idMatch = path.match(/([a-zA-Z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)/i);
-            if (idMatch) return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`;
+            idMatch = path.match(/([a-zA-Z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)([a-zA-Z]{1,3})?/i);
+            if (idMatch) {
+                return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`
+                    + (idMatch[3] ? idMatch[3].toUpperCase() : '');
+            }
 
             console.warn("Could not determine Video ID from path:", path);
             return ''; // Return empty if no ID found
@@ -5378,11 +5521,16 @@ const VIDEO_CARD_SELECTOR_123AV = '.grid > .card, aside.watch-side .vside';
 //        style="--bg-image: url(...)">    ← 封面係背景圖，冇 <img>
 //   卡片本身就是 <a>，所以 link 解析要 fallback 到自己。
 const VIDEO_CARD_SELECTOR_JAVRATE = '.mg-item.mg-card, .mgn-item, .right-side-movies .right-movie-card';
-const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
-                           : IS_AV01 ? VIDEO_CARD_SELECTOR_AV01
-                           : IS_123AV ? VIDEO_CARD_SELECTOR_123AV
-                           : IS_JAVRATE ? VIDEO_CARD_SELECTOR_JAVRATE
-                           : VIDEO_CARD_SELECTOR_MISSAV;
+
+// v1.3.1: 卡片選擇器改由 adapter 提供（見 SITE_ADAPTERS）；
+//   adapter 未定義時才退回舊的三元判斷，確保向後兼容。
+const VIDEO_CARD_SELECTOR = (SITE && SITE.cardSelector)
+    ? SITE.cardSelector
+    : (IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
+    : IS_AV01 ? VIDEO_CARD_SELECTOR_AV01
+    : IS_123AV ? VIDEO_CARD_SELECTOR_123AV
+    : IS_JAVRATE ? VIDEO_CARD_SELECTOR_JAVRATE
+    : VIDEO_CARD_SELECTOR_MISSAV);
     const BADGE_CACHE_KEY = 'missav_badge_cache';
     const BADGE_CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
@@ -5427,8 +5575,33 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         const path = new URL(link.href, location.origin).pathname;
         const segments = path.split('/').filter(s => s.length > 0);
         if (segments.length === 0) return '';
-        // v1.2.0: 123AV 卡片連結 /{lang}/v/{slug} —— 同主頁面共用解析，
-        //   避免 -uncensored-leaked 後綴被當成片號一部分。
+
+        // v1.3.1: 優先交由 adapter 解析（站點差異集中在 SITE_ADAPTERS）
+        if (SITE) {
+            try {
+                // 卡片專屬解析（Javrate：UUID 網址，片號在 data-movie-code）
+                if (typeof SITE.codeFromCard === 'function') {
+                    var adapterCard = null;
+                    try {
+                        adapterCard = link.closest('.mg-card') || link.closest('.mgn-item')
+                            || link.closest('.mg-item') || link.closest('.right-movie-card')
+                            || link;
+                    } catch (e) { adapterCard = link; }
+                    var fromCard = SITE.codeFromCard(adapterCard);
+                    if (fromCard) return fromCard;
+                }
+                // 網址解析（123av：/{lang}/v/{slug}）
+                if (typeof SITE.parseIdFromPath === 'function') {
+                    var fromPath = SITE.parseIdFromPath(path);
+                    if (fromPath) return fromPath;
+                }
+            } catch (e) {
+                console.debug('adapter parseVideoIDFromCard failed, falling back', e);
+            }
+        }
+
+        // ── 以下為兼容路徑（adapter 未涵蓋時才會用到）──
+        // v1.2.0: 123AV 卡片連結 /{lang}/v/{slug}
         if (IS_123AV) return parse123avVideoId(path);
         // v1.2.2: Javrate —— 卡片連結同樣係 UUID，改由卡片元素讀片號
         //   v1.2.3: 優先讀 data-movie-code 屬性（最可靠），再退到文字
@@ -5446,6 +5619,16 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             return javrateCodeFromCard(jrCard || link);
         }
         const last = segments[segments.length - 1];
+        // v1.3.5: 先試「正規化」路徑 —— 處理 av01/jable 的
+        //   mngs00089-ltx / adn00812-lada 這類「補零 + 版本後綴」寫法，
+        //   正規化成 PocketBase 的 mngs-089 / adn-812。
+        //   ⚠️ 只處理「純字母-數字」格式；h_ / 數字開頭 / 廠牌碼走原本規則。
+        if (/^[a-z]+[-_]?\d+[a-z]{0,3}(?:[-_].*)?$/i.test(last)) {
+            var normalized = normalizeVideoCode(last);
+            if (normalized && /^[A-Z]+-\d+[A-Z]{0,3}$/.test(normalized)) {
+                return normalized;
+            }
+        }
         // First try FC2 pattern
         const fc2Match = last.match(/^fc2[-_]?(ppv)?[-_]?(\d{5,})$/i);
         if (fc2Match) return `FC2-PPV-${fc2Match[2]}`;
@@ -5455,9 +5638,17 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         // v1.5.38: H_ 混合格式（例 h_066x1002 → H_066X1002）
         const hMatch = last.match(/^(h_\d+[a-z0-9]*)$/i);
         if (hMatch) return hMatch[1].toUpperCase();
-        // Standard JAV code（同 getCurrentVideoID 用同一條正則，見該處註解）
-        const idMatch = last.match(/^([a-zA-Z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)/i);
-        if (idMatch) return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`;
+        // v1.3.3: 標準格式 —— 保留尾字母（SAN-513Z / ABC-123X）
+        //   原本的正則 `(\d{2,8}(?:[-_]\d+)?)` 沒有涵蓋「數字後緊接字母」，
+        //   於是 san-513z 會被截成 SAN-513 → 查詢錯片號 → badge 永遠「無」。
+        const idMatch = last.match(/^([a-zA-Z]{1,10})[-_]?(\d{2,8}(?:[-_]\d+)?)([a-zA-Z]{1,3})?(?:[-_].*)?$/i);
+        if (idMatch) {
+            return `${idMatch[1].toUpperCase()}-${idMatch[2].replace(/_/g, '-').toUpperCase()}`
+                + (idMatch[3] ? idMatch[3].toUpperCase() : '');
+        }
+        // 舊的寬鬆標準格式（保留作保險）
+        const idLoose = last.match(/^([a-zA-Z]{2,10})[-_]?(\d{2,8}(?:[-_]\d+)?)/i);
+        if (idLoose) return `${idLoose[1].toUpperCase()}-${idLoose[2].replace(/_/g, '-').toUpperCase()}`;
         // Hyphen fallback
         if (last.includes('-') && last.length > 3) return last.toUpperCase();
         return '';
@@ -5524,67 +5715,87 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             console.debug('Missav Helper: 無法解析番號，跳過 badge:', link && link.href);
             return;
         }
+        // v1.3.6: 診斷開關 —— 在 Console 執行
+        //   localStorage.setItem('subsenseiDebug','1') 然後重新整理
+        //   即可看到每張卡片「網址 → 片號 → PB 查詢結果」。
+        if (localStorage.getItem('subsenseiDebug') === '1') {
+            console.log('[SubSensei] 卡片', { href: link && link.getAttribute && link.getAttribute('href'), vid: vid, lang: preferredLanguage });
+        }
         
         const badge = document.createElement('div');
         badge.className = 'ms-subtitle-badge';
         setBadge(badge, 'loading');
         
         // Find container for badge — reference from 字幕小姐 working code
+        // v1.3.1: 優先由 adapter 決定掛載點（站點差異集中在 SITE_ADAPTERS）。
         let container = null;
-        if (IS_JAVRATE && card.matches('.mg-card, .mgn-item')) {            // v1.2.3: Javrate —— badge 疊在封面容器上。
-            //   兩套 class：.mg-picture（/movie/new）同 .mgn-picture（分類頁）。
-            container = card.querySelector('.mg-picture') || card.querySelector('.mgn-picture');
-            if (!container) container = card.querySelector('.mg-box, .mgn-box') || card;
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
+        if (SITE && typeof SITE.badgeHost === 'function') {
+            try {
+                container = SITE.badgeHost(card) || null;
+                if (container && getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } catch (e) {
+                console.debug('adapter badgeHost failed, falling back', e);
+                container = null;
             }
-        } else if (IS_JAVRATE && card.matches('.right-movie-card')) {
-            // v1.2.9: Javrate 片頁右欄「推薦影片」—— 卡片本身就是 <a>，
-            //   封面是 CSS background-image，所以 badge 直接疊在 <a> 上。
-            container = card;
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
+        }
+        if (!container) {
+            if (IS_JAVRATE && card.matches('.mg-card, .mgn-item')) {            // v1.2.3: Javrate —— badge 疊在封面容器上。
+                //   兩套 class：.mg-picture（/movie/new）同 .mgn-picture（分類頁）。
+                container = card.querySelector('.mg-picture') || card.querySelector('.mgn-picture');
+                if (!container) container = card.querySelector('.mg-box, .mgn-box') || card;
+                if (getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } else if (IS_JAVRATE && card.matches('.right-movie-card')) {
+                // v1.2.9: Javrate 片頁右欄「推薦影片」—— 卡片本身就是 <a>，
+                //   封面是 CSS background-image，所以 badge 直接疊在 <a> 上。
+                container = card;
+                if (getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } else if (IS_123AV && card.matches('.vside')) {
+                // v1.2.4: 123av 右欄「相關影片」卡片（a.vside）。
+                //   badge 疊在 a.vside 本身，掛到 .vside__thumb（封面）更好。
+                container = card.querySelector('.vside__thumb') || card;
+                if (getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } else if (IS_123AV && card.matches('.card')) {
+                // v1.2.0: 123AV —— badge 疊在 .card__poster（封面圖容器）上面。
+                //   必須排在 card.matches('.card') 之前，否則會落到 missav 分支
+                //   搵 .card-img-top（123av 冇呢個 class）而掛唔到。
+                container = card.querySelector('.card__poster');
+                if (!container) container = card.querySelector('.card__cover') || card;
+                if (getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } else if (card.matches('.card')) {
+                container = card.querySelector('.card-img-top');
+            } else if (card.matches('a[x-show*="item.dvd_id"]')) {
+                // Right sidebar cards — mount badge directly on the a tag
+                if (getComputedStyle(card).position === 'static') card.style.position = 'relative';
+                container = card;
+            } else if (IS_AV01) {
+                // v1.5.60: AV01 卡片 —— badge 疊在封面圖容器上
+                container = card.querySelector('.aspect-video-av01-cover');
+                if (!container) container = card.querySelector('img')?.parentElement;
+                if (!container) container = card;
+                if (getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } else if (IS_JABLE && card.matches('.video-img-box')) {
+                // v1.5.48: jable 卡片 -- badge 疊在 .img-box 上
+                //   加 IS_JABLE 判斷，避免 missav 的 .video-img-box 被誤判
+                container = card.querySelector('.img-box');
+                if (!container) container = card;
+                if (getComputedStyle(container).position === 'static') {
+                    container.style.position = 'relative';
+                }
+            } else {
+                container = card.querySelector('.aspect-w-16, .card-image, img')?.parentElement;
             }
-        } else if (IS_123AV && card.matches('.vside')) {
-            // v1.2.4: 123av 右欄「相關影片」卡片（a.vside）。
-            //   badge 疊在 a.vside 本身，掛到 .vside__thumb（封面）更好。
-            container = card.querySelector('.vside__thumb') || card;
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
-            }
-        } else if (IS_123AV && card.matches('.card')) {
-            // v1.2.0: 123AV —— badge 疊在 .card__poster（封面圖容器）上面。
-            //   必須排在 card.matches('.card') 之前，否則會落到 missav 分支
-            //   搵 .card-img-top（123av 冇呢個 class）而掛唔到。
-            container = card.querySelector('.card__poster');
-            if (!container) container = card.querySelector('.card__cover') || card;
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
-            }
-        } else if (card.matches('.card')) {
-            container = card.querySelector('.card-img-top');
-        } else if (card.matches('a[x-show*="item.dvd_id"]')) {
-            // Right sidebar cards — mount badge directly on the a tag
-            if (getComputedStyle(card).position === 'static') card.style.position = 'relative';
-            container = card;
-        } else if (IS_AV01) {
-            // v1.5.60: AV01 卡片 —— badge 疊在封面圖容器上
-            container = card.querySelector('.aspect-video-av01-cover');
-            if (!container) container = card.querySelector('img')?.parentElement;
-            if (!container) container = card;
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
-            }
-        } else if (IS_JABLE && card.matches('.video-img-box')) {
-            // v1.5.48: jable 卡片 -- badge 疊在 .img-box 上
-            //   加 IS_JABLE 判斷，避免 missav 的 .video-img-box 被誤判
-            container = card.querySelector('.img-box');
-            if (!container) container = card;
-            if (getComputedStyle(container).position === 'static') {
-                container.style.position = 'relative';
-            }
-        } else {
-            container = card.querySelector('.aspect-w-16, .card-image, img')?.parentElement;
         }
         if (container) {
             container.appendChild(badge);
@@ -5598,9 +5809,16 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         const cache = getBadgeCache();
         // v1.5.57: 用 vid__lang 做 key（舊格式 cache[vid] 唔再使用，自然過期）
         const cached = cache[badgeCacheKey(vid, preferredLanguage)];
-        if (cached && cached.status && cached.timestamp && (Date.now() - cached.timestamp < BADGE_CACHE_TTL_MS)) {
+        // v1.3.8: 只信任「正面」結果的快取（pb_hit / pb_partial）。
+        //   ⚠️ 曾經出過的 bug：片號解析修正後，舊版存落的 `xunlei_hit`（補充）
+        //   與 `none`（無）仍然喺 cache 內，令修正完全無效 —— 用戶見到
+        //   一直顯示「補充」，即使 PB 其實有字幕。
+        //   現在：負面結果一律重新查詢（成本低，因為批量查詢一次過做）。
+        const CACHEABLE_STATUSES = { pb_hit: 1, pb_partial: 1 };
+        if (cached && cached.status && CACHEABLE_STATUSES[cached.status]
+            && cached.timestamp && (Date.now() - cached.timestamp < BADGE_CACHE_TTL_MS)) {
             setBadge(badge, cached.status);
-            return; // Skip API call — use cached result
+            return; // Skip API call — use cached positive result
         }
 
         // Priority gate: if the main video's auto-fetch is still in flight, defer
@@ -5626,7 +5844,6 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         gateWait();
         return;
     }
-
     // ============================================================
     // v1.5.75: 列表頁 badge 批量查詢
     // ------------------------------------------------------------
@@ -5651,6 +5868,15 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         badgeBatchQueue = {};
 
         if (!vids.length) return;
+
+        if (localStorage.getItem('subsenseiDebug') === '1') {
+            console.log('[SubSensei] flushBadgeBatch 開始', {
+                vids: vids.length,
+                pbAuthToken: !!pbAuthToken,
+                pbUser: !!(typeof pbUser !== 'undefined' && pbUser),
+                lang: preferredLanguage
+            });
+        }
 
         // 未登入：全部走迅雷（或直接標 none）
         if (!pbAuthToken) {
@@ -5761,6 +5987,17 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
             console.debug('Missav Helper: badge batch done',
                 vids.length, 'vids in', chunks.length, 'chunk(s) ->',
                 Object.keys(found).length, 'hits');
+
+            // v1.3.6: 診斷開關
+            if (localStorage.getItem('subsenseiDebug') === '1') {
+                console.log('[SubSensei] 批次查詢結果', {
+                    lang: langLower,
+                    queried: vids.length,
+                    hits: Object.keys(found).length,
+                    hitKeys: Object.keys(found),
+                    missed: vids.filter(function (v) { return !found[v.toLowerCase()]; })
+                });
+            }
         };
 
         var onChunkDone = function () {
@@ -5852,6 +6089,9 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         badgeBatchQueue[key].push(badgeEl);
         if (!badgeBatchTimer) {
             badgeBatchTimer = setTimeout(flushBadgeBatch, BADGE_BATCH_DELAY_MS);
+        }
+        if (localStorage.getItem('subsenseiDebug') === '1') {
+            console.log('[SubSensei] enqueueBadge', key, 'queue=' + Object.keys(badgeBatchQueue).length, 'timer=' + !!badgeBatchTimer);
         }
     }
 
@@ -5986,8 +6226,17 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         var numM = base.match(/^(\d{2,}[a-z]{0,6}\d{3,})(?:[-_].*)?$/i);
         if (numM) return numM[1].toUpperCase();
 
+        // 3b) v1.3.2: 純數字 + 短後綴（190-2 / 1234-5）
+        //   之前 190-2 完全解析不到：既不是「數字開頭長格式」，
+        //   也不符合「字母 + 數字」的標準格式 → 返回空字串 → 無 badge。
+        var numShort = base.match(/^(\d{2,6})[-_](\d{1,3})$/);
+        if (numShort) return numShort[1] + '-' + numShort[2];
+
         // 4) 標準格式（idpc-039 / start-677 / parathd-4322）
-        var std = base.match(/^([a-z]{2,10})[-_]?(\d{2,8})$/i);
+        //   v1.3.2: 字母數由 {2,10} 放寬到 {1,10} ——
+        //   實測 123av 有 `c-2530` 這種單字母廠牌碼，
+        //   之前被擋掉 → 無 badge。放寬後 c-2530 → C-2530。
+        var std = base.match(/^([a-z]{1,10})[-_]?(\d{2,8})$/i);
         if (std) return (std[1] + '-' + std[2]).toUpperCase();
 
         // 5) 標準格式 + 尾隨版本號（GOKU-044-2 / DV-1292-3）
@@ -6033,8 +6282,11 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
     function isJavrateCodeLike(value) {
         if (!value) return false;
         var v = String(value).trim();
-        if (v.length < 4 || v.length > 40) return false;
-        if (!/[A-Za-z]/.test(v) || !/[0-9]/.test(v)) return false;   // 必須字母+數字
+        if (v.length < 3 || v.length > 40) return false;
+        // v1.3.2: 必須含數字；字母可有可無（支援 190-2 這種純數字碼）
+        if (!/[0-9]/.test(v)) return false;
+        // 純數字（例如年份 2026）不算片號 —— 必須含分隔符或字母
+        if (!/[A-Za-z]/.test(v) && !/[-_]/.test(v)) return false;
         return JAVRATE_CODE_STRICT.test(v);
     }
 
@@ -6043,11 +6295,15 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         if (!text) return '';
         var s = String(text);
         // 先試「有字母開頭」的標準寫法
-        var m = s.match(/\b([A-Za-z]{2,10}[-_]\d{2,8}(?:[-_]\d{1,8})*)\b/);
+        //   v1.3.2: 字母數由 {2,10} 放寬到 {1,10} —— 支援 C-2530 這種單字母廠牌碼
+        var m = s.match(/\b([A-Za-z]{1,10}[-_]\d{2,8}(?:[-_]\d{1,8})*)\b/);
         if (m) return m[1].toUpperCase();
         // 再試「數字開頭」的廠牌寫法（10MU-112726-01 / 1PONDO-…）
         m = s.match(/\b(\d{1,2}[A-Za-z]{1,6}[-_]\d{2,8}(?:[-_]\d{1,8})*)\b/);
         if (m) return m[1].toUpperCase();
+        // v1.3.2: 純數字 + 短後綴（190-2 / 1234-5），之前完全解析不到
+        m = s.match(/\b(\d{2,6}[-_]\d{1,3})\b/);
+        if (m) return m[1].replace(/_/g, '-');
         return '';
     }
 
@@ -6263,11 +6519,11 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
     /** Displays a toast message — stacked so newer ones don't cover older ones. */
     function showToast(message, duration = 3000) {
-        // v1.2.14: 123AV 的 embed frame 不應自行顯示 toast。
-        //   原因是 toast 會貼在「iframe 的右下角」（即影片右下角），
-        //   而用戶期望它出現在「網頁的右下角」。
-        //   所以 embed frame 把訊息 postMessage 給主頁面，由主頁面顯示。
-        if (IS_123AV_EMBED) {
+        // v1.3.4: 播放器 frame 內不自行顯示 toast，改由主頁面顯示。
+        //   （toast 貼在 iframe 右下角 = 影片右下角，用戶期望在網頁右下角）
+        //   原本寫死 IS_123AV_EMBED；現在由 IS_PLAYER_FRAME 統一判斷，
+        //   所以 123AV 與 Javrate 的 iframe 都適用。
+        if (IS_PLAYER_FRAME) {
             try {
                 window.parent.postMessage({ tag: EMBED_KEY_MSG, text: String(message || '') }, '*');
                 return;
@@ -6340,36 +6596,35 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         console.log("Missav Script: Initializing Safari compatibility build...");
 
         // ============================================================
-        // v1.2.2: 123AV embed frame 只做「顯示字幕」一件事
+        // v1.3.4: 播放器 frame 的處理（統一由 features 旗標決定）
         // ------------------------------------------------------------
-        // 因為 v1.2.0 移除了 @noframes 並為 sadie-shop.site 加了 @match，
-        // script 會同時在「123av 主頁面」同「播放器 iframe」各跑一次。
-        // 如果兩邊都建面板／浮動波，用戶就會見到兩個「字幕」波
-        // （一個跟住播放器、一個跟住頁面）。
-        // 所以 embed frame 內只建立字幕元素，其餘 UI 一律唔建。
+        // 情況 A：123AV 跨網域 embed（sadie-shop.site）
+        //   → 只建字幕元素 + 綁 video + 快捷鍵 + 接收主頁面字幕
+        // 情況 B：Javrate /player/v2（同源）
+        //   → 完全不建任何 UI（主頁面會代做，字幕亦由主頁面直接操作）
+        // 情況 C：其他站的 iframe
+        //   → 同樣不建 UI
         // ============================================================
-        if (IS_123AV_EMBED) {
-            setupSubtitleDisplay();   // 只建字幕 div 並掛入播放器
-            initPlayer();             // 綁定 iframe 內的 <video>（計時用）
-            setupEmbedShortcuts();    // v1.2.4: iframe 內自己處理快捷鍵
-            setupEmbedSubtitleReceiver(); // v1.2.7: 接收主頁面傳來的字幕
-            console.log('SubSensei: 123AV embed frame 模式（只顯示字幕，不建面板）');
-            return;
-        }
-
-        // v1.2.6: Javrate 播放器 iframe 內唔建任何 UI。
-        //   主頁面會自己建面板＋波，字幕亦由主頁面直接操作 iframe 內的 <video>。
-        //   如果 iframe 內再建一個波，用戶就會見到兩個。
-        if (IS_JAVRATE_PLAYER) {
-            console.log('SubSensei: Javrate 播放器 frame（跳過 UI，避免重複浮動波）');
+        if (IS_PLAYER_FRAME) {
+            if (NEEDS_CROSS_FRAME_SUBTITLE || isEmbedHostPage()) {
+                // 123AV 跨網域 embed：負責顯示字幕
+                setupSubtitleDisplay();       // 只建字幕 div 並掛入播放器
+                initPlayer();                 // 綁定 iframe 內的 <video>（計時用）
+                setupEmbedShortcuts();        // iframe 內自己處理快捷鍵
+                setupEmbedSubtitleReceiver(); // 接收主頁面傳來的字幕
+                console.log('SubSensei: 播放器 frame 模式（只顯示字幕，不建面板）');
+            } else {
+                console.log('SubSensei: iframe 內（跳過 UI，避免重複浮動波）');
+            }
             return;
         }
 
         restoreAuth();               // Restore PocketBase auth from localStorage
-        // v1.2.5: 123AV 主頁面唔應該建字幕元素。
-        //   播放器喺跨網域 iframe 內，主頁面掛字幕只會掛到 .player（iframe 上面），
-        //   睇落好似「字幕已載入但畫面冇字幕」。字幕一律由 embed frame 自己建。
-        if (!IS_123AV) {
+        // v1.2.5: 主頁面沒有 <video> 的站不應該建字幕元素。
+        //   播放器在 iframe 內，主頁面掛字幕只會掛到容器上（iframe 之上、看不見），
+        //   看似「字幕已載入但畫面冇字幕」。字幕一律由播放器 frame 自己建。
+        //   v1.3.4: 改用 SITE_FEATURES.hasLocalVideo 判斷。
+        if (SITE_FEATURES.hasLocalVideo) {
             setupSubtitleDisplay();    // Prepare subtitle div (applies initial position)
         }
         createControlPanel();      // Create the main controls (including position input)
@@ -6379,32 +6634,29 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
         setupPlayerBridge();       // Bridge actual page player state into Userscripts context
         setupShortcuts();          // Setup keyboard listeners
         setupSameOriginFrameShortcuts();  // v1.2.9: 同源 iframe 內也要有快捷鍵
-        // v1.2.4: 123AV 快捷鍵喺 iframe 內處理，經 postMessage 通知主頁面顯示提示
-        //   v1.2.14: 這個轉發 listener 也要接收 iframe 轉來的所有 toast
-        //   （例如「播放器初始化完成」），因為 iframe 內不應自行顯示 toast
-        //   —— 否則會貼在影片右下角而不是網頁右下角。
-        if (IS_123AV) {
+        // v1.3.4: 由 features 旗標判斷（取代寫死的 IS_123AV）
+        if (NEEDS_CROSS_FRAME_SUBTITLE) {
             setupEmbedKeyToasts();
-            setupEmbedSubtitleResponder();   // v1.2.8: 回應 iframe 的字幕索取請求
+            setupEmbedSubtitleResponder();   // 回應 iframe 的字幕索取請求
         }
         initPlayer();              // Connect to the video element
-        initListPageBadges();      // List page subtitle badges
+        // v1.3.4: 播放器 frame 內不做列表頁 badge
+        if (SHOULD_SCAN_BADGES) initListPageBadges();
 
         // ============================================================
-        // v1.2.15: 123AV 自動擷取字幕
+        // v1.2.15: 自動擷取字幕（主頁面沒有 <video> 的站）
         // ------------------------------------------------------------
-        // 原本 autoTryFetch() 只在 bindVideoElement() 內觸發。
-        // 但 123av 的主頁面完全沒有 <video>（播放器在跨網域 iframe 內），
-        // bindVideoElement() 永遠不會在主頁面執行，
-        // 於是 autoTryFetch() 永遠不會跑 —— 進入影片頁也不會自動載入字幕。
-        // 修法：主頁面在初始化完成後，自己主動觸發一次自動擷取。
-        //   autoTryFetch() 內部已有「未登入／配額用完就靜默」的保護。
+        // autoTryFetch() 原本只在 bindVideoElement() 內觸發。
+        // 但 123av 的主頁面沒有 <video>（播放器在跨網域 iframe 內），
+        // bindVideoElement() 永遠不會執行 → autoTryFetch() 永遠不會跑。
+        // v1.3.4: 改用 SHOULD_AUTO_FETCH + hasLocalVideo 旗標判斷，
+        //   不再寫死 IS_123AV，未來新增同類站點自動適用。
         // ============================================================
-        if (IS_123AV && !IS_123AV_EMBED) {
+        if (SHOULD_AUTO_FETCH && !SITE_FEATURES.hasLocalVideo) {
             const navId = getCurrentVideoID();
             if (navId) {
                 setTimeout(() => {
-                    try { autoTryFetch(navId); } catch (e) { console.warn('123av autoTryFetch failed', e); }
+                    try { autoTryFetch(navId); } catch (e) { console.warn('autoTryFetch failed', e); }
                 }, 1200);
             }
         }
@@ -6418,12 +6670,13 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
     // Use MutationObserver or fallback timer to start initialization
     let initStarted = false;
 
-    // v1.2.14: 123AV 主頁面盡早註冊 iframe 的 toast 轉發。
-    //   iframe 內的 {@link showToast} 會把訊息 postMessage 到這裡，
+    // v1.2.14: 主頁面盡早註冊 iframe 的 toast 轉發。
+    //   iframe 內的 showToast() 會把訊息 postMessage 到這裡，
     //   由主頁面在「網頁右下角」顯示（而不是貼在影片右下角）。
     //   必須在初始化之前註冊，否則 iframe 較早發出的
     //   「播放器初始化完成」等訊息會收不到。
-    if (IS_123AV && !IS_123AV_EMBED) {
+    //   v1.3.4: 改用 NEEDS_CROSS_FRAME_SUBTITLE 旗標。
+    if (NEEDS_CROSS_FRAME_SUBTITLE) {
         window.__subsenseiEmbedToastBound = true;
         window.addEventListener('message', function (event) {
             const d = event && event.data;
@@ -6498,18 +6751,8 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
 
     function spaSelfHeal() {
         if (!initStarted) return;
-        // embed frame 只負責字幕，唔需要面板修復
-        if (IS_123AV_EMBED) return;
-        // v1.2.6: Javrate 任何 iframe 內都唔應該建 UI。
-        //   ⚠️ 之前只在 initializeScript() 做 guard，但 spaSelfHeal 每 1.5 秒
-        //   檢查一次「按鈕唔見就重建」，於是 iframe 內被 guard 跳過的按鈕
-        //   又被呢度建返出嚟 → 用戶仍然見到多個浮動波。
-        if (IS_JAVRATE_PLAYER) return;
-        // 其他站的 iframe（非頂層）亦唔應該建 UI
-        if (window.top !== window.self) {
-            // 123av 除外：佢嘅 embed frame 要建字幕（已由上面 IS_123AV_EMBED 處理）
-            return;
-        }
+        // v1.3.4: 統一由 SHOULD_BUILD_UI 判斷（涵蓋 embed frame / iframe / 非頂層）
+        if (!SHOULD_BUILD_UI) return;
 
         var body = document.body;
         if (!body) return;
@@ -6557,8 +6800,8 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                     subtitles = [];
                     originalSubtitleText = '';
                     try { setSubtitleText(''); } catch (e) {}
-                    // 通知播放器 frame 一併清空（123av 跨網域）
-                    if (IS_123AV) {
+                    // 通知播放器 frame 一併清空（跨網域）
+                    if (NEEDS_CROSS_FRAME_SUBTITLE) {
                         var frame = document.querySelector('iframe.player__frame')
                             || document.querySelector('.player iframe');
                         if (frame && frame.contentWindow) {
@@ -6569,9 +6812,10 @@ const VIDEO_CARD_SELECTOR = IS_JABLE ? VIDEO_CARD_SELECTOR_JABLE
                     }
                 } catch (e3) { console.debug('subtitle reset on nav failed', e3); }
 
-                // v1.2.15: 123AV SPA 換片後，也要為新片自動擷取字幕。
+                // v1.2.15: SPA 換片後，也要為新片自動擷取字幕。
                 //   否則只有第一次進入頁面時會自動載入，之後換片都要手動撳。
-                if (IS_123AV && !IS_123AV_EMBED) {
+                //   v1.3.4: 改用 SHOULD_AUTO_FETCH + hasLocalVideo 旗標
+                if (SHOULD_AUTO_FETCH && !SITE_FEATURES.hasLocalVideo) {
                     setTimeout(function () {
                         try {
                             var navId2 = getCurrentVideoID();

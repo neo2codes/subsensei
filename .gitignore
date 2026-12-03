@@ -31,3 +31,6 @@ CHANGELOG.local.md
 
 # 本地測試工具（CDP harness、fixtures、截圖）
 _test/
+
+# 本地手動測試版（未 push 的開發版本）
+_local/

@@ -454,3 +454,47 @@ Previous release. See git history for details.
   This release **adds the skeleton only and changes no behaviour**, so it can be
   reverted safely. Adapters are migrated one site at a time, each followed by the
   eight-page regression run.
+
+## [1.3.11] — 2026-12-03
+
+Site adapter refactor plus parser, badge-cache and fallback fixes.
+
+### Added
+
+- **`SITE_ADAPTERS`**: every per-site difference (card selector, badge mount
+  point, code parsing, capability flags) now lives in one object instead of
+  being spread across 54 `if (IS_XXX)` checks in the file. Capability flags
+  (`hasLocalVideo`, `crossFrameSubtitle`, `sameOriginFrames`, `autoFetchOnInit`,
+  `uiOnTopFrameOnly`, `shortcutsInFrame`) derive `IS_PLAYER_FRAME`,
+  `SHOULD_BUILD_UI`, `SHOULD_SCAN_BADGES`, `SHOULD_AUTO_FETCH`,
+  `NEEDS_CROSS_FRAME_SUBTITLE` and `SHOULD_BIND_SHORTCUTS`.
+
+### Fixed
+
+- **Code parsing (all six sites).** av01 and jable use zero-padded slugs with a
+  version suffix that never matched the PocketBase key:
+
+  | slug | was | should be |
+  |---|---|---|
+  | `mngs00089-ltx` | `MNGS00089-LTX` | `MNGS-089` |
+  | `adn00812-lada` | `ADN00812-LADA` | `ADN-812` |
+  | `dsod00112-lada` | `DSOD00112-LADA` | `DSOD-112` |
+
+  New `normalizeVideoCode()` strips suffixes and aligns zero-padding to
+  PocketBase's 3-digit form. The standard pattern also widened: letters
+  `{2,10}` → `{1,10}` (single-letter labels such as `C-2530`), added plain
+  `digits-short` codes (`190-2`), and keeps a trailing letter (`SAN-513Z`,
+  previously truncated to `SAN-513`).
+
+- **Badge cache poisoning.** `processListCard` reused any cached status, so
+  after a parser fix the old `xunlei_hit` / `none` entries (1 h TTL) kept the
+  badge stuck. Only positive results (`pb_hit`, `pb_partial`) are trusted now.
+
+- **Xunlei fallback no longer opens a subtitle picker.** Multiple
+  high-confidence matches auto-load the one with the shortest filename; weak
+  matches only show "not found". The picker remains for the explicit
+  "search online" action.
+
+- **Uncaught request errors.** `gmRequest` rejected even when the caller
+  supplied `onerror`/`ontimeout`, producing
+  `Uncaught (in promise) Error: 請求超時（8 秒）` in the console.
