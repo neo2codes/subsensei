@@ -498,3 +498,20 @@ Site adapter refactor plus parser, badge-cache and fallback fixes.
 - **Uncaught request errors.** `gmRequest` rejected even when the caller
   supplied `onerror`/`ontimeout`, producing
   `Uncaught (in promise) Error: 請求超時（8 秒）` in the console.
+
+## [1.3.12] — 2026-12-20
+
+### Fixed
+
+- **missav hotkeys did nothing.** `w e r t y u` showed the toast but the video did
+  not change, and `z x c` had no effect at all.
+
+  The 1.3.4 refactor moved the logic into a shared `handleShortcutKey()` that
+  used `targetDoc.querySelector('video')`. A missav list page holds **14
+  `<video>` elements** (card hover previews), so the first one is a preview:
+  the filter / playback rate was applied to the preview, not the player.
+
+  `handleShortcutKey()` now uses `findVideoElement()` for the page document,
+  which skips preview videos and picks the highest-scoring real player.
+  Same-origin iframes (the Javrate player) still use `querySelector('video')`,
+  since they only contain one video.

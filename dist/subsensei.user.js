@@ -4,7 +4,7 @@
 // @name:zh-TW   字幕老師
 // @name:zh-HK   字幕老師
 // @namespace    https://github.com/neo2codes/subsensei
-// @version      1.3.11
+// @version      1.3.12
 // @description  SubSensei -- automatic subtitle loading in 14 languages, appearance and picture controls, hotkeys, and a draggable panel for major video platforms.
 // @description:zh-CN 字幕老师 —— 为多个主流影片平台提供 14 种语言字幕自动加载、字幕样式调节、画面调节、快捷键控制与可拖拽面板，兼容 Safari Userscripts 与 Tampermonkey。
 // @description:zh-TW 字幕老師 —— 為多個主流影片平台提供 14 種語言字幕自動載入、字幕樣式調節、畫面調節、快捷鍵控制與可拖曳面板，相容 Safari Userscripts 與 Tampermonkey。
@@ -51,7 +51,7 @@
 
 // ==/UserScript==
 
-/* v1.3.11  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
+/* v1.3.12  |  完整版本記錄：https://github.com/neo2codes/subsensei/blob/main/CHANGELOG.md
  *
  * v1.2.0 註記：123AV（123av.com）的播放器係跨網域 iframe，指向 sadie-shop.site，
  *   真正的 <video> 只存在於該 iframe 內。主頁面受同源政策限制，改唔到 iframe
@@ -279,13 +279,13 @@
     const APP_VERSION = (function () {
         try {
             if (typeof GM_info !== 'undefined' && GM_info.script) {
-                return GM_info.script.version || '1.3.11';
+                return GM_info.script.version || '1.3.12';
             }
             if (typeof GM !== 'undefined' && GM.info && GM.info.script) {
-                return GM.info.script.version || '1.3.11';
+                return GM.info.script.version || '1.3.12';
             }
         } catch (e) {}
-        return '1.3.11';
+        return '1.3.12';
     })();
 
     'use strict';
@@ -4842,7 +4842,20 @@
     function handleShortcutKey(rawKey, doc) {
         const key = String(rawKey || '').toLowerCase();
         const targetDoc = doc || document;
-        const v = targetDoc.querySelector('video');
+        // v1.3.12: ⚠️ 必須用已過濾的 findVideoElement()，
+        //   不可用 targetDoc.querySelector('video')。
+        //   實測 missav / 123av 列表頁有 14 個 <video>（hover 預覽片），
+        //   querySelector 會揀到第一個預覽片 → filter 套錯對象，
+        //   用戶見到 popup 但影片冇變化（回報的「wertyu 有 popup 但無效」）。
+        //   findVideoElement() 會排除預覽片（class 含 preview / preview.mp4 / .card__poster 等）。
+        //   只有 targetDoc === 主頁面 document 時才用 findVideoElement()；
+        //   同源 iframe（Javrate 播放器）內直接用 querySelector。
+        let v = null;
+        if (targetDoc === document) {
+            v = findVideoElement();
+        } else {
+            v = targetDoc.querySelector('video');
+        }
         if (!v || typeof v.currentTime !== 'number') return false;
         try {
             if (key === shortcutKeys.accelerate) {
